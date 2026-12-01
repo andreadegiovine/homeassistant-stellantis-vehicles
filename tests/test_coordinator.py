@@ -1,9 +1,13 @@
 """The PSA coordinator on top of the shared coordinator hooks."""
 from unittest.mock import AsyncMock, MagicMock
+from datetime import datetime
+
+from homeassistant.components.binary_sensor import BinarySensorEntityDescription
 
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.stellantis_vehicles.const import DOMAIN
+from custom_components.stellantis_vehicles.base import StellantisBaseBinarySensor
 from custom_components.stellantis_vehicles.client.psa.coordinator import PsaVehicleCoordinator
 
 VEHICLE = {"vin": "VR3TESTVIN0000001", "type": "Electric"}
@@ -61,3 +65,78 @@ async def test_command_goes_through_the_client_and_blocks_the_next_one(hass):
     assert coordinator.pending_action
     await coordinator.update_command_history("action-1", "0")
     assert not coordinator.pending_action
+
+
+async def test_mqtt_preconditioning_uses_status_source_time(hass):
+    rest_time = "2026-11-30T06:29:43Z"
+    change_time = "2026-11-30T06:30:44Z"
+    programs = [{"program": 1}]
+    status = {
+        "updatedAt": rest_time,
+        "preconditioning": {"airConditioning": {
+            "status": "Disabled", "createdAt": rest_time, "programs": programs}},
+        "preconditionning": {"airConditioning": {
+            "status": "Disabled", "createdAt": rest_time}},
+    }
+    coordinator, _ = _make(hass, status)
+    coordinator.data = await coordinator._async_update_data()
+    entity = StellantisBaseBinarySensor(
+        coordinator,
+        BinarySensorEntityDescription(key="preconditioning", translation_key="preconditioning"),
+        ["preconditioning", "airConditioning", "status"],
+        ["preconditioning", "airConditioning", "createdAt"],
+        "Enabled",
+    )
+    label = coordinator.get_translation(
+        "component.stellantis_vehicles.entity.sensor.mileage.state_attributes.last_updated.name",
+        "last_updated",
+    )
+    assert entity.is_on is False
+    assert entity.extra_state_attributes[label] == rest_time
+
+    def apply(timestamp, counter, code, **extra):
+        coordinator.apply_mqtt_event({
+            "timestamp": timestamp, "event_counter": counter,
+            "preconditioning": {"status_code": code}, **extra,
+        })
+        entity.coordinator_update()
+
+    # A first snapshot must not override REST, even when its value differs.
+    apply("2026-11-30T06:30:00Z", 1, 1)
+    assert entity.is_on is False
+    assert entity.extra_state_attributes[label] == rest_time
+    apply("2026-11-30T06:30:01Z", 2, 0)
+    apply(change_time, 3, 1)
+    assert entity.is_on is True
+    assert datetime.fromisoformat(entity.extra_state_attributes[label]) == datetime.fromisoformat(change_time)
+    for key in ("preconditioning", "preconditionning"):
+        climate = coordinator.data[key]["airConditioning"]
+        assert climate["status"] == "Enabled"
+        assert climate["createdAt"] == rest_time
+        assert datetime.fromisoformat(climate["_mqtt_status_updated_at"]) == datetime.fromisoformat(change_time)
+    assert coordinator.data["preconditioning"]["airConditioning"]["programs"] == programs
+
+    # Repeated climate values in a new event must not manufacture a new time.
+    apply("2026-11-30T06:31:00Z", 4, 1, doors={"locking_state_code": 1})
+    assert datetime.fromisoformat(entity.extra_state_attributes[label]) == datetime.fromisoformat(change_time)
+    # Out-of-order and unknown values do not overwrite the known state/time.
+    apply("2026-11-30T06:30:30Z", 5, 0)
+    apply("2026-11-30T06:31:10Z", 6, 99)
+    assert entity.is_on is True
+    assert datetime.fromisoformat(entity.extra_state_attributes[label]) == datetime.fromisoformat(change_time)
+
+    # A fresh REST observation wins, even when the binary value stays ON.
+    newer = "2026-11-30T06:32:00Z"
+    coordinator.data = {"updatedAt": newer, "preconditioning": {
+        "airConditioning": {"status": "Enabled", "createdAt": newer}}}
+    coordinator._prepare_new_data(coordinator.data)
+    entity.coordinator_update()
+    assert entity.is_on is True
+    assert entity.extra_state_attributes[label] == newer
+    assert "_mqtt_status_updated_at" not in coordinator.data["preconditioning"]["airConditioning"]
+
+    # A later known MQTT OFF change must use its own timestamp, not REST time.
+    off_time = "2026-11-30T06:33:00Z"
+    apply(off_time, 7, 0)
+    assert entity.is_on is False
+    assert datetime.fromisoformat(entity.extra_state_attributes[label]) == datetime.fromisoformat(off_time)

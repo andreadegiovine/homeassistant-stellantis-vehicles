@@ -247,6 +247,9 @@ class PsaVehicleCoordinator(StellantisVehicleCoordinator):
                 status = {0: "Disabled", 1: "Enabled", 2: "Finished"}.get((event.get("preconditioning") or {}).get("status_code"))
                 if status:
                     air_conditioning["status"] = status
+                    # Source time belongs to the overlaid status only. Keep REST
+                    # createdAt intact for arbitration and other section fields.
+                    air_conditioning["_mqtt_status_updated_at"] = self._mqtt_changed_at["preconditioning"].isoformat()
 
     def _mqtt_is_newer(self, group:str, rest_timestamp:Any) -> bool:
         """ Whether the group's last MQTT change is newer than the REST timestamp (a missing one counts as older). """
