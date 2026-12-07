@@ -812,7 +812,22 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
                 return await self.refresh_mqtt_token_request(access_token_only=True)
         else:
             json_data = self.apply_dict_params(MQTT_REFRESH_TOKEN_JSON_DATA)
-            token_request = await self.make_http_request(url, 'POST', headers, None, json_data)
+            try:
+                token_request = await self.make_http_request(url, 'POST', headers, None, json_data)
+            except ConfigEntryAuthFailed:
+                # access_token_only: the OTP was already refused just before.
+                # A rejected OAuth refresh token (401 retry path) is not an MQTT
+                # problem either, and an OTP request would only fail the same way.
+                oauth_refresh_token = (self.get_config("oauth") or {}).get("refresh_token")
+                if access_token_only or (oauth_refresh_token is not None and oauth_refresh_token == self._oauth_rejected_refresh_token):
+                    raise
+                # Stellantis can revoke the MQTT refresh token well before
+                # MQTT_REFRESH_TOKEN_TTL (seen after ~35 h): the OTP, generated
+                # locally without any SMS, can still get a new token pair, so
+                # try it before disabling remote commands and starting a reauth.
+                _LOGGER.warning("MQTT refresh token rejected before its expected expiry, requesting new MQTT tokens with an OTP code")
+                otp_code = await self.get_otp_code()
+                token_request = await self.make_http_request(url, 'POST', headers, None, {"grant_type": "password", "password": otp_code})
         if "access_token" not in token_request:
             _LOGGER.warning("Refreshing mqtt access_token failed (no access_token in response)")
             # An error body should not carry a valid rotating secret, but mask a
