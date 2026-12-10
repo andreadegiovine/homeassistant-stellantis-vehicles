@@ -86,3 +86,35 @@ async def test_psa_entry_creates_the_same_entities_as_before(hass):
         device = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)[0]
         assert (device.manufacturer, device.model) == ("Peugeot", f"Electric - {VIN}")
         assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_psa_last_trip_average_speed_matches_distance_and_duration(hass):
+    """#730: 23.2 km in 26:52 is 51.8 km/h, below the 93.42 km/h top speed."""
+    hass.config.components.update({"frontend", "http", "webhook"})
+    expires = (dt_util.utcnow() + timedelta(hours=1)).isoformat()
+    entry = MockConfigEntry(domain=DOMAIN, version=INTEGRATION_VERSION, title="MyCitroen", unique_id="AP-1_MyCitroen_IT", data={
+        "mobile_app": "MyCitroen", "country_code": "IT", "customer_id": "AP-1", "remote_commands": True,
+        "oauth": {"access_token": "a", "refresh_token": "r", "expires_in": expires},
+        "mqtt": {"access_token": "m", "refresh_token": "mr", "expires_in": expires, "refresh_token_expires_at": expires},
+        "notifications": False, "anonymize_logs": False, "mqtt_live_updates": True})
+    entry.add_to_hass(hass)
+    vehicles = [{"vehicle_id": "psa-id-1", "vin": VIN, "type": "Electric", "brand": "Citroen", "links": {}}]
+    trips = {"_embedded": {"trips": [{"id": "trip-1", "distance": 23.2, "duration": 1612, "startMileage": 23433.5,
+                                      "kinetic": {"avgSpeed": 51.81, "maxSpeed": 93.42}}]}}
+
+    async def integration_setup(hass, config):
+        return True
+
+    with patch(f"{CLIENT}.scheduled_tokens_refresh", AsyncMock()),          patch(f"{CLIENT}.get_user_vehicles", AsyncMock(return_value=vehicles)),          patch(f"{CLIENT}.get_vehicle_status", AsyncMock(side_effect=lambda vehicle: json.loads(json.dumps(STATUS)))),          patch(f"{CLIENT}.get_vehicle_maintenance", AsyncMock(return_value={})),          patch(f"{CLIENT}.get_vehicle_rights", AsyncMock(return_value={})),          patch(f"{CLIENT}.get_vehicle_last_trip", AsyncMock(return_value=trips)),          patch(f"{CLIENT}.connect_mqtt", AsyncMock()),          patch("custom_components.stellantis_vehicles.async_setup", integration_setup):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        coordinator = entry.runtime_data.coordinators[0]
+        await coordinator.get_vehicle_last_trip()
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+        trip = hass.states.get(er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"{VIN}_last_trip"))
+        assert trip.attributes["duration"] == "00:26:52"
+        assert trip.attributes["avg_speed"] == "51.81 km/h"
+        assert trip.attributes["max_speed"] == "93.42 km/h"
+        assert await hass.config_entries.async_unload(entry.entry_id)
