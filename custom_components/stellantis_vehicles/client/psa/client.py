@@ -82,8 +82,8 @@ _LOGGER.addFilter(SENSITIVE_DATA_FILTER)
 
 
 # Request body fields that are never logged, whatever the anonymize option:
-# the account credentials, and the OTP code (also sent as "password").
-_UNLOGGED_BODY_KEYS = ("email", "password")
+# Account credentials, the OTP sent as "password", and the authorization code.
+_UNLOGGED_BODY_KEYS = ("email", "password", "code")
 
 
 def _redact_body(body):
@@ -309,9 +309,10 @@ class StellantisOauth(StellantisBase):
 
     @log_call
     async def get_access_token(self):
-        url = self.apply_query_params(OAUTH_TOKEN_URL, OAUTH_GET_TOKEN_QUERY_PARAMS)
+        url = self.replace_placeholders(OAUTH_TOKEN_URL)
         headers = self.apply_dict_params(OAUTH_TOKEN_HEADERS)
-        token_request = await self.make_http_request(url, 'POST', headers)
+        form = self.apply_dict_params(OAUTH_GET_TOKEN_QUERY_PARAMS)
+        token_request = await self.make_http_request(url, "POST", headers, data=form)
         if "access_token" in token_request:
             self.logger_filter.add_custom_value(token_request["access_token"])
         if "refresh_token" in token_request:
