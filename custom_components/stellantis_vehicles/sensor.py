@@ -132,7 +132,11 @@ class StellantisLastTripSensor(StellantisRestoreSensor):
             attributes["start_mileage"] = str(last_trip["startMileage"]) + " " + UnitOfLength.KILOMETERS
         if "kinetic" in last_trip:
             if "avgSpeed" in last_trip["kinetic"] and float(last_trip["kinetic"]["avgSpeed"]) > 0:
-                avg_speed_kmh = float(last_trip["kinetic"]["avgSpeed"]) * MS_TO_KMH_CONVERSION
+                # avgSpeed is reported in m/s or already in km/h depending on the
+                # vehicle, so the conversion is held by a switch (on by default).
+                avg_speed = float(last_trip["kinetic"]["avgSpeed"])
+                correction_on = self._coordinator._sensors.get("switch_avg_speed_correction", True)
+                avg_speed_kmh = avg_speed * MS_TO_KMH_CONVERSION if correction_on else avg_speed
                 attributes["avg_speed"] = str(round(avg_speed_kmh, 2)) + " " + UnitOfSpeed.KILOMETERS_PER_HOUR
             if "maxSpeed" in last_trip["kinetic"] and float(last_trip["kinetic"]["maxSpeed"]) > 0:
                 max_speed_kmh = float(last_trip["kinetic"]["maxSpeed"])

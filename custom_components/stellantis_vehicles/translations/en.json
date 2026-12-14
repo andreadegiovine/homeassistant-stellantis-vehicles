@@ -440,6 +440,9 @@
       "battery_values_correction": {
         "name": "Battery values correction"
       },
+      "avg_speed_correction": {
+        "name": "Average speed correction"
+      },
       "battery_preheating": {
         "name": "Battery preheating"
       },

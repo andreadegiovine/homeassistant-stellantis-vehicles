@@ -36,7 +36,7 @@ EXPECTED_ENTITIES = {
     "device_tracker": ['vehicle'],
     "number": ['battery_charging_limit', 'refresh_interval'],
     "sensor": ['autonomy', 'battery', 'battery_capacity', 'battery_charging_end', 'battery_charging_rate', 'battery_charging_type', 'battery_health_capacity', 'battery_health_resistance', 'battery_residual', 'command_status', 'days_before_maintenance', 'driving_behavior', 'last_charge', 'last_trip', 'mileage', 'mileage_before_maintenance', 'service_battery_voltage', 'speed', 'temperature', 'type'],
-    "switch": ['abrp_sync', 'battery_charging_limit', 'battery_values_correction'],
+    "switch": ['abrp_sync', 'avg_speed_correction', 'battery_charging_limit', 'battery_values_correction'],
     "text": ['abrp_token'],
     "time": ['battery_charging_start'],
 }
@@ -85,4 +85,51 @@ async def test_psa_entry_creates_the_same_entities_as_before(hass):
 
         device = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)[0]
         assert (device.manufacturer, device.model) == ("Peugeot", f"Electric - {VIN}")
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+TRIP = {"id": "2026-11-25T09:00:00", "distance": 23.2, "duration": 1612.0, "startMileage": 23432.8,
+        "kinetic": {"avgSpeed": 14.39, "maxSpeed": 93.4}}
+
+
+async def test_avg_speed_correction_switch_is_on_by_default(hass):
+    """The avgSpeed unit differs between vehicles: a switch (on by default) holds the m/s conversion."""
+    hass.config.components.update({"frontend", "http", "webhook"})
+    expires = (dt_util.utcnow() + timedelta(hours=1)).isoformat()
+    entry = MockConfigEntry(domain=DOMAIN, version=INTEGRATION_VERSION, title="MyPeugeot", unique_id="AP-1_MyPeugeot_IT", data={
+        "mobile_app": "MyPeugeot", "country_code": "IT", "customer_id": "AP-1", "remote_commands": True,
+        "oauth": {"access_token": "a", "refresh_token": "r", "expires_in": expires},
+        "mqtt": {"access_token": "m", "refresh_token": "mr", "expires_in": expires, "refresh_token_expires_at": expires},
+        "notifications": False, "anonymize_logs": False, "mqtt_live_updates": True})
+    entry.add_to_hass(hass)
+    vehicles = [{"vehicle_id": "psa-id-1", "vin": VIN, "type": "Electric", "brand": "Peugeot", "links": {}}]
+
+    async def integration_setup(hass, config):
+        return True
+
+    with patch(f"{CLIENT}.scheduled_tokens_refresh", AsyncMock()),          patch(f"{CLIENT}.get_user_vehicles", AsyncMock(return_value=vehicles)),          patch(f"{CLIENT}.get_vehicle_status", AsyncMock(side_effect=lambda vehicle: json.loads(json.dumps(STATUS)))),          patch(f"{CLIENT}.get_vehicle_maintenance", AsyncMock(return_value={})),          patch(f"{CLIENT}.get_vehicle_rights", AsyncMock(return_value={})),          patch(f"{CLIENT}.get_vehicle_last_trip", AsyncMock(return_value={})),          patch(f"{CLIENT}.connect_mqtt", AsyncMock()),          patch("custom_components.stellantis_vehicles.async_setup", integration_setup):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        registry = er.async_get(hass)
+        switch = registry.async_get_entity_id("switch", DOMAIN, f"{VIN}_avg_speed_correction")
+        trip = registry.async_get_entity_id("sensor", DOMAIN, f"{VIN}_last_trip")
+        coordinator = entry.runtime_data.coordinators[0]
+        coordinator._last_trip = dict(TRIP)
+        await coordinator.async_request_refresh()
+        await hass.async_block_till_done()
+        # Nothing stored yet: the switch is on and the value is converted from m/s.
+        assert hass.states.get(switch).state == "on"
+        assert hass.states.get(trip).attributes["avg_speed"] == "51.8 km/h"
+
+        await hass.services.async_call("switch", "turn_off", {"entity_id": switch}, blocking=True)
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert hass.states.get(switch).state == "off"
+        assert hass.states.get(trip).attributes["avg_speed"] == "14.39 km/h"
+
+        await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert hass.states.get(trip).attributes["avg_speed"] == "51.8 km/h"
         assert await hass.config_entries.async_unload(entry.entry_id)

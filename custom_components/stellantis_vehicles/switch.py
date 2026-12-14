@@ -4,7 +4,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.components.switch import SwitchEntity, SwitchEntityDescription
 from homeassistant.const import EntityCategory
 
-from .base import StellantisBaseEntity, StellantisBaseSwitch
+from .base import StellantisBaseEntity, StellantisBaseSwitch, StellantisBaseSwitchDefaultOn
 
 from .const import (
     VEHICLE_TYPE_ELECTRIC,
@@ -52,6 +52,17 @@ async def async_setup_entry(hass:HomeAssistant, entry, async_add_entities) -> No
                 entity_category = EntityCategory.CONFIG
             )
             entities.extend([StellantisBaseSwitch(coordinator, description)])
+
+        # avgSpeed is in m/s on some vehicles and already in km/h on others:
+        # the switch keeps the m/s conversion until the vehicle says otherwise.
+        description = SwitchEntityDescription(
+            name = "avg_speed_correction",
+            key = "avg_speed_correction",
+            translation_key = "avg_speed_correction",
+            icon = "mdi:auto-fix",
+            entity_category = EntityCategory.CONFIG
+        )
+        entities.extend([StellantisBaseSwitchDefaultOn(coordinator, description)])
 
         description = SwitchEntityDescription(
             name = "battery_preheating",
