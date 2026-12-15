@@ -150,6 +150,9 @@ Thanks to the community ([#272](https://github.com/andreadegiovine/homeassistant
 
 \*currently only to the battery_residual sensor
 
+## Last trip average speed
+On some vehicles ([#730](https://github.com/andreadegiovine/homeassistant-stellantis-vehicles/issues/730)) **Stellantis reports the average speed already in km/h** instead of m/s, so the last trip sensor shows a value about 3.6 times too high. The **switch.avg_speed_correction** entity (on by default) applies the m/s conversion: turn it off on those vehicles to see the raw value.
+
 ## Errors
 <ins>Before any issue request, please check the integration log and look for solution below</ins>.
 

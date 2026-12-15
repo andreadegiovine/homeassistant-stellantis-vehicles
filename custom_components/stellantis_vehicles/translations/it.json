@@ -439,6 +439,9 @@
       "battery_values_correction": {
         "name": "Correzione valori batteria"
       },
+      "avg_speed_correction": {
+        "name": "Correzione velocità media"
+      },
       "battery_preheating": {
         "name": "Preriscaldamento batteria"
       },

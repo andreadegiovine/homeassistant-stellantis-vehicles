@@ -53,6 +53,17 @@ async def async_setup_entry(hass:HomeAssistant, entry, async_add_entities) -> No
             )
             entities.extend([StellantisBaseSwitch(coordinator, description)])
 
+        # avgSpeed is in m/s on some vehicles and already in km/h on others:
+        # the switch keeps the m/s conversion until the vehicle says otherwise.
+        description = SwitchEntityDescription(
+            name = "avg_speed_correction",
+            key = "avg_speed_correction",
+            translation_key = "avg_speed_correction",
+            icon = "mdi:auto-fix",
+            entity_category = EntityCategory.CONFIG
+        )
+        entities.extend([StellantisBaseSwitch(coordinator, description, default_on=True)])
+
         description = SwitchEntityDescription(
             name = "battery_preheating",
             key = "battery_preheating",

@@ -866,9 +866,19 @@ class StellantisBaseBinarySensor(StellantisBaseEntity, BinarySensorEntity):
 
     def coordinator_update(self):
         """ Coordinator update. """
-        if self.value_was_updated():
+        changed = self.value_was_updated()
+        # PSA preconditioning can be updated by MQTT while its REST section
+        # still carries an older createdAt. Refresh the effective status source
+        # time even when a subsequent REST observation has the same value.
+        climate_status = self._updated_at_map == ["preconditioning", "airConditioning", "createdAt"]
+        if changed or (climate_status and self.get_value_from_map(self._value_map) is not None):
             label = self._coordinator.get_translation("component.stellantis_vehicles.entity.sensor.mileage.state_attributes.last_updated.name", "last_updated")
-            self._attr_extra_state_attributes[label] = self.get_updated_at_from_map(self._updated_at_map)
+            updated_at = self.get_updated_at_from_map(self._updated_at_map)
+            if climate_status:
+                updated_at = self.get_updated_at_from_map(
+                    [*self._updated_at_map[:-1], "_mqtt_status_updated_at"]
+                ) or updated_at
+            self._attr_extra_state_attributes[label] = updated_at
             value = self.get_value(self._value_map)
             if value is None:
                 return
@@ -952,9 +962,11 @@ class StellantisBaseNumber(StellantisRestoreEntity, NumberEntity):
 
 
 class StellantisBaseSwitch(StellantisRestoreEntity, SwitchEntity):
-    def __init__(self, coordinator, description) -> None:
+    def __init__(self, coordinator, description, default_on = False) -> None:
         super().__init__(coordinator, description)
         self._sensor_key = f"switch_{self._key}"
+        # State used while nothing has been stored for this vehicle yet.
+        self._default_on = default_on
 
     @property
     def is_on(self):
@@ -966,7 +978,9 @@ class StellantisBaseSwitch(StellantisRestoreEntity, SwitchEntity):
             return value
         if self._sensor_key in self._coordinator._sensors:
             return self._coordinator._sensors.get(self._sensor_key)
-        return False
+        # Exposed to the sensors, so they apply the same default.
+        self._coordinator._sensors[self._sensor_key] = self._default_on
+        return self._default_on
 
     async def async_turn_on(self, **kwargs:Any) -> None:
         """ Turn on. """
