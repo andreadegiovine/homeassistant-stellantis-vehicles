@@ -4,7 +4,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.components.switch import SwitchEntity, SwitchEntityDescription
 from homeassistant.const import EntityCategory
 
-from .base import StellantisBaseEntity, StellantisBaseSwitch, StellantisBaseSwitchDefaultOn
+from .base import StellantisBaseEntity, StellantisBaseSwitch
 
 from .const import (
     VEHICLE_TYPE_ELECTRIC,
@@ -62,7 +62,7 @@ async def async_setup_entry(hass:HomeAssistant, entry, async_add_entities) -> No
             icon = "mdi:auto-fix",
             entity_category = EntityCategory.CONFIG
         )
-        entities.extend([StellantisBaseSwitchDefaultOn(coordinator, description)])
+        entities.extend([StellantisBaseSwitch(coordinator, description, default_on=True)])
 
         description = SwitchEntityDescription(
             name = "battery_preheating",
