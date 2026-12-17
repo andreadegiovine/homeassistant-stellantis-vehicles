@@ -10,6 +10,7 @@ from custom_components.stellantis_vehicles.const import DOMAIN, INTEGRATION_VERS
 
 from . import uconnect_fakes as uc
 from .leapmotor_fakes import FakeCloud as LeapmotorCloud, make_certificate
+from . import ssdp_fakes as sd
 
 PSA_OAUTH = "custom_components.stellantis_vehicles.config_flow.StellantisOauth"
 
@@ -58,7 +59,8 @@ OPTIONS = {"notifications": True, "anonymize_logs": True}
 async def test_every_app_is_offered(hass):
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
     options = result["data_schema"].schema["mobile_app"].config["options"]
-    assert options == ["MyPeugeot", "MyCitroen", "MyDS", "MyOpel", "MyVauxhall", "Leapmotor", "Uconnect"]
+    assert options == ["MyPeugeot", "MyPeugeot 2.0", "MyCitroen", "MyCitroen 2.0", "MyDS", "MyOpel", "MyOpel 2.0",
+                       "MyVauxhall", "MyVauxhall 2.0", "MyLancia", "Jeep 2.0", "Leapmotor", "Uconnect"]
 
 
 # -- PSA (unchanged flow) -------------------------------------------------------
@@ -191,3 +193,97 @@ async def test_leapmotor_reconfigure_keeps_the_device_id(hass, leapmotor):
     result = await _configure(hass, result, OPTIONS)
     assert (result["type"], result["reason"]) == ("abort", "reconfigure_successful")
     assert (entry.data["pin_code"], entry.data["remote_commands"], entry.data["device_id"]) == ("1234", True, "login-device")
+
+
+# -- Stellantis "2.0" apps (SSDP) ------------------------------------------------
+
+@pytest.fixture
+def ssdp(hass):
+    cloud = sd.FakeCloud()
+    with patch("custom_components.stellantis_vehicles.client.ssdp.client.Client", cloud.client_class), \
+         patch("custom_components.stellantis_vehicles.client.ssdp.client.password_login", cloud.password_login):
+        yield cloud
+
+
+async def test_ssdp_flow_sets_up_remote_commands_with_the_sms(hass, ssdp):
+    result = await _start(hass, "MyOpel 2.0")
+    assert (result["step_id"], result["description_placeholders"]) == ("ssdp", {"app": "MyOpel 2.0"})
+
+    result = await _configure(hass, result, {"email": sd.EMAIL, "password": "wrong", "pin_code": sd.PIN})
+    assert result["errors"] == {"base": "ssdp_login"}
+
+    result = await _configure(hass, result, {"email": f" {sd.EMAIL} ", "password": sd.PASSWORD, "pin_code": f" {sd.PIN} "})
+    assert ssdp.brand.name == "OPEL_EU"
+    assert (result["step_id"], ssdp.sms_sent) == ("ssdp_sms", 1)
+
+    result = await _configure(hass, result, {"sms_code": "000000"})
+    assert result["errors"] == {"base": "ssdp_sms_code"}
+    result = await _configure(hass, result, {"sms_code": sd.SMS_CODE})
+    assert result["step_id"] == "options"
+    assert "mqtt_live_updates" not in [str(key) for key in result["data_schema"].schema]
+    result = await _configure(hass, result, OPTIONS)
+    assert result["type"] == "create_entry"
+    data = result["data"]
+    assert (data["client"], data["mobile_app"], data["email"], data["pin_code"], data["remote_commands"]) == ("ssdp", "MyOpel 2.0", sd.EMAIL, sd.PIN, True)
+    assert data["customer_id"] == f"SD-{sd.USER_ID}"
+    assert data["ssdp_state"]["soft_token"]["id"] == "device-1"
+    assert result["result"].unique_id == f"SD-{sd.USER_ID}_MyOpel 2.0_"
+
+
+@pytest.mark.parametrize("pin", ["", sd.PIN])
+async def test_ssdp_flow_read_only(hass, ssdp, pin):
+    """Without a PIN, or with the SMS code left empty, the vehicle is read-only."""
+    result = await _start(hass, "Jeep 2.0")
+    result = await _configure(hass, result, {"email": sd.EMAIL, "password": sd.PASSWORD, "pin_code": pin})
+    if pin:
+        assert result["step_id"] == "ssdp_sms"
+        result = await _configure(hass, result, {})
+    assert result["step_id"] == "options"
+    result = await _configure(hass, result, OPTIONS)
+    assert (result["data"]["remote_commands"], result["data"]["ssdp_state"]["soft_token"]) == (False, None)
+    assert ssdp.brand.name == "JEEP_EU"
+
+
+async def test_ssdp_flow_with_the_cloud_down(hass, ssdp):
+    ssdp.down = True
+    result = await _start(hass, "MyPeugeot 2.0")
+    result = await _configure(hass, result, {"email": sd.EMAIL, "password": sd.PASSWORD})
+    assert result["errors"] == {"base": "ssdp_connection"}
+
+
+def _ssdp_entry(hass, pin=sd.PIN):
+    from stellantis_ssdp import State
+    state = State(token=sd.make_token(serial=7), soft_token=sd.enrolled_soft_token())
+    entry = MockConfigEntry(domain=DOMAIN, version=INTEGRATION_VERSION, unique_id=f"SD-{sd.USER_ID}_MyOpel 2.0_", data={
+        "client": "ssdp", "mobile_app": "MyOpel 2.0", "country_code": "", "customer_id": f"SD-{sd.USER_ID}",
+        "email": sd.EMAIL, "password": sd.PASSWORD, "pin_code": pin, "remote_commands": True, "ssdp_state": state.to_dict(), **OPTIONS})
+    entry.add_to_hass(hass)
+    return entry
+
+
+async def test_ssdp_reauth_keeps_the_remote_commands(hass, ssdp):
+    entry = _ssdp_entry(hass)
+    ssdp.password = "new-password"
+    result = await entry.start_reauth_flow(hass)
+    assert result["step_id"] == "ssdp"
+    result = await _configure(hass, result, {"email": sd.EMAIL, "password": "new-password", "pin_code": sd.PIN})
+    # Same PIN, soft token kept: no new SMS.
+    assert (result["step_id"], ssdp.sms_sent) == ("options", 0)
+    result = await _configure(hass, result, OPTIONS)
+    assert (result["type"], result["reason"]) == ("abort", "reauth_successful")
+    assert entry.data["password"] == "new-password" and entry.data["remote_commands"] is True
+    assert entry.data["ssdp_state"]["token"]["access_token"] == "access-1"
+    assert entry.data["ssdp_state"]["soft_token"]["id"] == "device-1"
+
+
+async def test_ssdp_reconfigure_with_a_new_pin_asks_for_a_new_sms(hass, ssdp):
+    entry = _ssdp_entry(hass, pin="1111")
+    result = await entry.start_reconfigure_flow(hass)
+    assert result["step_id"] == "ssdp"
+    assert result["data_schema"]({"password": sd.PASSWORD})["email"] == sd.EMAIL
+    result = await _configure(hass, result, {"email": sd.EMAIL, "password": sd.PASSWORD, "pin_code": sd.PIN})
+    assert (result["step_id"], ssdp.sms_sent) == ("ssdp_sms", 1)
+    result = await _configure(hass, result, {"sms_code": sd.SMS_CODE})
+    result = await _configure(hass, result, OPTIONS)
+    assert (result["type"], result["reason"]) == ("abort", "reconfigure_successful")
+    assert (entry.data["pin_code"], entry.data["remote_commands"]) == (sd.PIN, True)

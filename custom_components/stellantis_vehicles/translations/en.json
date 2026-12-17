@@ -74,6 +74,20 @@
           "password": "Password",
           "pin_code": "Vehicle PIN (optional)"
         }
+      },
+      "ssdp": {
+        "description": "Log in with the account of the {app} app.\n\nThe vehicle PIN is only needed for remote commands: they are set up with a code sent by SMS in the next step. Leave it empty for a read-only vehicle.",
+        "data": {
+          "email": "Email",
+          "password": "Password",
+          "pin_code": "Vehicle PIN (optional)"
+        }
+      },
+      "ssdp_sms": {
+        "description": "Stellantis sent an SMS with an activation code to the phone number of the account. Enter it to set up the remote commands with the PIN, or leave it empty to keep the vehicle read-only.",
+        "data": {
+          "sms_code": "SMS code"
+        }
       }
     },
     "error": {
@@ -92,7 +106,11 @@
       "leapmotor_certificate": "The Leapmotor app certificate could not be downloaded or is not valid, see the log",
       "leapmotor_connection": "Could not reach the Leapmotor cloud, see the log",
       "uconnect_login": "Uconnect refused the email or password: check them, and the brand and region",
-      "uconnect_connection": "Could not reach the Uconnect cloud, see the log"
+      "uconnect_connection": "Could not reach the Uconnect cloud, see the log",
+      "ssdp_login": "Stellantis refused the email or password, or the account is not used with a \"2.0\" app",
+      "ssdp_connection": "Could not reach the Stellantis cloud, see the log",
+      "ssdp_sms_not_sent": "The SMS could not be sent, see the log. Leave the code empty to go on without remote commands",
+      "ssdp_sms_code": "The SMS code or the PIN was refused"
     },
     "abort": {
       "already_configured": "Account is already configured",

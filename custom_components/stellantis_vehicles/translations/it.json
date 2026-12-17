@@ -74,6 +74,20 @@
           "password": "Password",
           "pin_code": "PIN del veicolo (opzionale)"
         }
+      },
+      "ssdp": {
+        "description": "Accedi con l'account dell'app {app}.\n\nIl PIN del veicolo serve solo per i comandi remoti: vengono attivati con un codice inviato via SMS nel passaggio successivo. Lascialo vuoto per un veicolo in sola lettura.",
+        "data": {
+          "email": "Email",
+          "password": "Password",
+          "pin_code": "PIN del veicolo (opzionale)"
+        }
+      },
+      "ssdp_sms": {
+        "description": "Stellantis ha inviato un SMS con un codice di attivazione al numero dell'account. Inseriscilo per attivare i comandi remoti con il PIN, oppure lascialo vuoto per mantenere il veicolo in sola lettura.",
+        "data": {
+          "sms_code": "Codice SMS"
+        }
       }
     },
     "error": {
@@ -91,7 +105,11 @@
       "leapmotor_certificate": "Impossibile scaricare il certificato dell'app Leapmotor, o certificato non valido: vedi il log",
       "leapmotor_connection": "Impossibile raggiungere il cloud Leapmotor: vedi il log",
       "uconnect_login": "Uconnect ha rifiutato email o password: verificale, insieme a marchio e regione",
-      "uconnect_connection": "Impossibile raggiungere il cloud Uconnect: vedi il log"
+      "uconnect_connection": "Impossibile raggiungere il cloud Uconnect: vedi il log",
+      "ssdp_login": "Stellantis ha rifiutato email o password, oppure l'account non è usato con un'app \"2.0\"",
+      "ssdp_connection": "Impossibile raggiungere il cloud Stellantis: vedi il log",
+      "ssdp_sms_not_sent": "Impossibile inviare l'SMS: vedi il log. Lascia vuoto il codice per proseguire senza comandi remoti",
+      "ssdp_sms_code": "Codice SMS o PIN rifiutato"
     },
     "abort": {
       "already_configured": "Account già configurato",

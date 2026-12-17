@@ -17,6 +17,8 @@ from .client.psa.client import StellantisOauth
 from .client.leapmotor.client import LeapmotorVehicles
 from .client.leapmotor.api import LeapmotorAuthError, LeapmotorCertificateError
 from .client.uconnect.client import UconnectVehicles
+from .client.ssdp.client import SsdpVehicles
+from stellantis_ssdp import AuthenticationError as SsdpAuthError, RemoteAuthenticationError as SsdpRemoteAuthError
 from .const import (
     DOMAIN,
     INTEGRATION_VERSION,
@@ -34,6 +36,13 @@ from .const import (
     FIELD_RECONFIGURE,
     FIELD_CLIENT,
     TRANSLATION_PLACEHOLDERS
+)
+
+from .client.ssdp.const import (
+    CLIENT_SSDP,
+    MOBILE_APPS as SSDP_MOBILE_APPS,
+    FIELD_STATE as FIELD_SSDP_STATE,
+    FIELD_SMS_CODE as FIELD_SSDP_SMS_CODE
 )
 
 from .client.uconnect.const import (
@@ -56,8 +65,20 @@ from .client.psa.const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+def _mobile_app_options():
+    """ Every app, each "2.0" app of a brand right after its older one. """
+    options = []
+    for app in MOBILE_APPS:
+        options.append(app)
+        if f"{app} 2.0" in SSDP_MOBILE_APPS:
+            options.append(f"{app} 2.0")
+    options += [app for app in SSDP_MOBILE_APPS if app not in options]
+    return options + [LEAPMOTOR_MOBILE_APP, UCONNECT_MOBILE_APP]
+
+MOBILE_APP_OPTIONS = _mobile_app_options()
+
 MOBILE_APP_SCHEMA = vol.Schema({
-    vol.Required(FIELD_MOBILE_APP): selector({ "select": { "options": list(MOBILE_APPS) + [LEAPMOTOR_MOBILE_APP, UCONNECT_MOBILE_APP], "mode": "dropdown", "translation_key": FIELD_MOBILE_APP } })
+    vol.Required(FIELD_MOBILE_APP): selector({ "select": { "options": MOBILE_APP_OPTIONS, "mode": "dropdown", "translation_key": FIELD_MOBILE_APP } })
 })
 
 def COUNTRY_SCHEMA(mobile_app):
@@ -84,6 +105,19 @@ def OTP_CONFIGURE_SCHEMA(default_remote_commands=False):
     return vol.Schema({
         vol.Required(FIELD_REMOTE_COMMANDS, default=default_remote_commands): bool
     })
+
+def SSDP_SCHEMA(default_email=None):
+    return vol.Schema({
+        vol.Required(CONF_EMAIL, default=default_email) if default_email else vol.Required(CONF_EMAIL): str,
+        vol.Required(CONF_PASSWORD): str,
+        # Without the vehicle PIN the vehicle is read-only.
+        vol.Optional(FIELD_PIN_CODE): str
+    })
+
+SSDP_SMS_SCHEMA = vol.Schema({
+    # Left empty, the vehicle stays read-only.
+    vol.Optional(FIELD_SSDP_SMS_CODE): str
+})
 
 def UCONNECT_SCHEMA(defaults=None):
     defaults = defaults or {}
@@ -126,7 +160,7 @@ def OPTIONS_SCHEMA(reconfig=None):
     # MQTT events only arrive with remote commands; entries without the key
     # have them enabled (see StellantisVehicles.remote_commands). Leapmotor
     # has no live channel at all.
-    if defaults.get(FIELD_REMOTE_COMMANDS) is not False and defaults.get(FIELD_CLIENT) not in (CLIENT_LEAPMOTOR, CLIENT_UCONNECT):
+    if defaults.get(FIELD_REMOTE_COMMANDS) is not False and defaults.get(FIELD_CLIENT) not in (CLIENT_LEAPMOTOR, CLIENT_UCONNECT, CLIENT_SSDP):
         schema[vol.Required(FIELD_MQTT_LIVE_UPDATES, default=defaults[FIELD_MQTT_LIVE_UPDATES])] = bool
     return vol.Schema(schema)
 
@@ -145,6 +179,8 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
         self.errors = {}
         self._translations = None
         self._enable_remote_commands = False
+        # Client of a "2.0" app account between the login and the SMS steps.
+        self._ssdp = None
 
 
     async def init_translations(self):
@@ -172,7 +208,79 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
             return await self.async_step_leapmotor()
         if user_input[FIELD_MOBILE_APP] == UCONNECT_MOBILE_APP:
             return await self.async_step_uconnect()
+        if user_input[FIELD_MOBILE_APP] in SSDP_MOBILE_APPS:
+            return await self.async_step_ssdp()
         return await self.async_step_country()
+
+
+    async def async_step_ssdp(self, user_input=None):
+        """ Account of a Stellantis "2.0" app: credentials and, for remote commands, the vehicle PIN. """
+        if user_input is None:
+            return self.async_show_form(step_id="ssdp", data_schema=SSDP_SCHEMA(self.data.get(CONF_EMAIL)), description_placeholders={"app": self.data[FIELD_MOBILE_APP]})
+
+        pin_code = (user_input.get(FIELD_PIN_CODE) or "").strip()
+        account = {
+            FIELD_CLIENT: CLIENT_SSDP,
+            FIELD_MOBILE_APP: self.data[FIELD_MOBILE_APP],
+            FIELD_COUNTRY_CODE: "",
+            CONF_EMAIL: user_input[CONF_EMAIL].strip(),
+            CONF_PASSWORD: user_input[CONF_PASSWORD],
+            FIELD_PIN_CODE: pin_code,
+            FIELD_REMOTE_COMMANDS: False
+        }
+        ssdp = SsdpVehicles(self.hass)
+        # A new login keeps the remote commands already set up (reauth, reconfigure).
+        ssdp.save_config({**account, FIELD_SSDP_STATE: self.data.get(FIELD_SSDP_STATE)} if self.data.get(FIELD_SSDP_STATE) else account)
+        error = None
+        try:
+            user_id = await ssdp.async_login()
+        except SsdpAuthError as e:
+            _LOGGER.debug("Stellantis login refused: %s", e)
+            error = "ssdp_login"
+        except Exception as e:
+            _LOGGER.error("Stellantis login error: %s", e)
+            error = "ssdp_connection"
+        if error:
+            return self.async_show_form(step_id="ssdp", data_schema=SSDP_SCHEMA(account[CONF_EMAIL]), errors={"base": error}, description_placeholders={"app": account[FIELD_MOBILE_APP]})
+
+        # The soft token is activated with the PIN: a new PIN needs a new SMS.
+        same_pin = pin_code == (self.data.get(FIELD_PIN_CODE) or "")
+        self.data.update(account)
+        self.data.update({"customer_id": f"SD-{user_id}", FIELD_SSDP_STATE: ssdp.state.to_dict()})
+        self._ssdp = ssdp
+        if pin_code and ssdp.enrolled and same_pin:
+            self.data[FIELD_REMOTE_COMMANDS] = True
+        elif pin_code:
+            return await self.async_step_ssdp_sms()
+        return await self.async_step_options()
+
+
+    async def async_step_ssdp_sms(self, user_input=None):
+        """ Remote commands of a "2.0" app: an SMS code activates them with the PIN. """
+        if user_input is None:
+            try:
+                await self._ssdp.async_enroll_start()
+            except Exception as e:
+                _LOGGER.error("Stellantis SMS error: %s", e)
+                return self.async_show_form(step_id="ssdp_sms", data_schema=SSDP_SMS_SCHEMA, errors={"base": "ssdp_sms_not_sent"})
+            return self.async_show_form(step_id="ssdp_sms", data_schema=SSDP_SMS_SCHEMA)
+
+        sms_code = (user_input.get(FIELD_SSDP_SMS_CODE) or "").strip()
+        if sms_code:
+            error = None
+            try:
+                await self._ssdp.async_enroll_finish(sms_code)
+            except SsdpRemoteAuthError as e:
+                _LOGGER.debug("Stellantis remote commands refused: %s", e)
+                error = "ssdp_sms_code"
+            except Exception as e:
+                _LOGGER.error("Stellantis remote commands error: %s", e)
+                error = "ssdp_connection"
+            if error:
+                return self.async_show_form(step_id="ssdp_sms", data_schema=SSDP_SMS_SCHEMA, errors={"base": error})
+            self.data[FIELD_REMOTE_COMMANDS] = self._ssdp.enrolled
+        self.data[FIELD_SSDP_STATE] = self._ssdp.state.to_dict()
+        return await self.async_step_options()
 
 
     async def async_step_uconnect(self, user_input=None):
@@ -446,6 +554,9 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
         if self._get_reconfigure_entry().data.get(FIELD_CLIENT) == CLIENT_UCONNECT:
             self.data = dict(self._get_reconfigure_entry().data)
             return await self.async_step_uconnect()
+        if self._get_reconfigure_entry().data.get(FIELD_CLIENT) == CLIENT_SSDP:
+            self.data = dict(self._get_reconfigure_entry().data)
+            return await self.async_step_ssdp()
 
         if user_input is None:
             return self.async_show_form(step_id="reconfigure", data_schema=RECONFIGURE_SCHEMA)
@@ -479,6 +590,9 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
         if entry_data.get(FIELD_CLIENT) == CLIENT_UCONNECT:
             self.data = dict(entry_data)
             return await self.async_step_uconnect()
+        if entry_data.get(FIELD_CLIENT) == CLIENT_SSDP:
+            self.data = dict(entry_data)
+            return await self.async_step_ssdp()
 
         self.data.update({FIELD_MOBILE_APP: entry_data[FIELD_MOBILE_APP], FIELD_COUNTRY_CODE: entry_data[FIELD_COUNTRY_CODE]})
         if FIELD_OAUTH_CODE_URL in entry_data:

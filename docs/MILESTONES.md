@@ -74,7 +74,17 @@ Branch di lavoro: `develop`.
 - L'URL della card ora contiene la versione completa (beta incluse): prima restava uguale tra le beta e il browser poteva continuare a usare la card vecchia.
 - Sull'auto reale (diagnostica del 14/11/2026): login, lista veicoli, stato, sincronizzazione certificato, verifica PIN, comando "trova auto" e refresh del token funzionano.
 
-## 10. Da fare / da verificare sull'auto reale
+## 10. Client app Stellantis "2.0" (`client/ssdp/`)
+- App "2.0" (codice "SPACE", cloud SSDP): MyPeugeot 2.0, MyCitroën 2.0, MyOpel 2.0, MyVauxhall 2.0, MyLancia, Jeep 2.0. Nel config flow compaiono accanto alla vecchia app del marchio (es. "MyOpel", "MyOpel 2.0").
+- Usa [py-stellantis-ssdp](https://github.com/hass-uconnect/py-stellantis-ssdp) 0.3.5 (Apache-2.0) come requisito del manifest, come fa hass-uconnect (unica integrazione che la usa, dalla v1.1.0): login con email e password, rinnovo dei token, comandi remoti con soft token inWebo attivato via SMS + PIN.
+- La telemetria SSDP ha la struttura dello stato PSA sotto `vehicle`: `status.py` la riporta al livello principale e traduce solo le differenze note (`location` → `lastPosition`, `lockedState` → `lockedStates`, `chargingSpeed` → `chargingRate`, `schedule.unitary.start` → `nextDelayedTime`). Le entità PSA vengono riusate e create solo se la sezione esiste nella prima telemetria del veicolo.
+- Ultimo viaggio letto dallo storico viaggi SSDP (all'avvio e a motore spento); velocità media già in km/h, passata al sensore in m/s.
+- Stato SSDP (token e soft token) salvato nella config entry (`ssdp_state`); un nuovo login lo mantiene, un nuovo PIN richiede un nuovo SMS.
+- Test: telemetria e viaggio reali di una Opel Mokka-e (VIN e posizione sostituiti) su un cloud simulato.
+- Prossimo passo concordato: usare SSDP anche per le letture delle entry PSA (override), con PSA come base e ripiego.
+- Il login "2.0" funziona solo per account già usati con un'app "2.0" (altrimenti "User Requires Profile to Login"); verificato con l'account Opel del maintainer. La telemetria SSDP risponde invece anche al token PSA dell'integrazione.
+
+## 11. Da fare / da verificare sull'auto reale
 - Uconnect: tutto da provare su auto vere (nessun tester); in particolare quali modelli recenti su piattaforma PSA usano il cloud Uconnect.
 - Slider del limite e orario di ricarica segnalati come assenti nella card: su un'installazione pulita compaiono; da verificare con il modello dell'auto (su T03 non vengono creati) e dopo l'aggiornamento della card (cache del browser).
 - Blocca/sblocca porte non sembra funzionare: serve lo "Stato comando" dopo la pressione e la diagnostica (permessi dell'account condiviso).
@@ -84,6 +94,7 @@ Branch di lavoro: `develop`.
 - Possibili aggiunte: finestrini, bagagliaio, pressione gomme, avvio/arresto ricarica.
 
 ## Fonti
+- App "2.0" (SSDP): [py-stellantis-ssdp](https://github.com/hass-uconnect/py-stellantis-ssdp), [hass-uconnect](https://github.com/hass-uconnect/hass-uconnect) (Apache-2.0).
 - Uconnect: [py-uconnect](https://github.com/hass-uconnect/py-uconnect), [hass-uconnect](https://github.com/hass-uconnect/hass-uconnect) (Apache-2.0).
 - Protocollo: [kerniger/leapmotor-ha](https://github.com/kerniger/leapmotor-ha) (MIT), [markoceri/leapmotor-api](https://github.com/markoceri/leapmotor-api).
 - Certificato dell'app: [markoceri/leapmotor-certs](https://github.com/markoceri/leapmotor-certs).

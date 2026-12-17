@@ -16,7 +16,8 @@
   "requirements": [
     "pycryptodome>=3.20",
     "paho-mqtt>=1.3",
-    "py-uconnect==1.0.3"
+    "py-uconnect==1.0.3",
+    "py-stellantis-ssdp==0.3.5"
   ],
   "version": "2026.12.1"
 }

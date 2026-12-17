@@ -8,11 +8,14 @@ from .leapmotor.client import LeapmotorVehicles
 from .leapmotor.const import CLIENT_LEAPMOTOR
 from .uconnect.client import UconnectVehicles
 from .uconnect.const import CLIENT_UCONNECT
+from .ssdp.client import SsdpVehicles
+from .ssdp.const import CLIENT_SSDP
 
 CLIENTS: dict[str, type[VehiclesClient]] = {
     CLIENT_PSA: StellantisVehicles,
     CLIENT_LEAPMOTOR: LeapmotorVehicles,
     CLIENT_UCONNECT: UconnectVehicles,
+    CLIENT_SSDP: SsdpVehicles,
 }
 
 
