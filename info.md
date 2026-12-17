@@ -140,9 +140,9 @@ Dieter
 Al  
 
 **⭐ 3 BEERS**  
+Svend Skipper Andersen  
 Liam  
 A John W Mace  
-Someone  
 <sub>*and other heroes*</sub>
 
 **⭐ 2 BEERS**  
