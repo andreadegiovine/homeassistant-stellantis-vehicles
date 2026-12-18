@@ -45,6 +45,7 @@
       "options": {
         "data": {
           "notifications": "Permanente meldingen inschakelen",
+          "vehicle_pictures": "Voertuigfoto’s downloaden en tonen",
           "anonymize_logs": "Persoonsgegevens in logbestanden anonimiseren",
           "mqtt_live_updates": "Voertuigstatus live bijwerken via MQTT"
         }

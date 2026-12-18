@@ -91,6 +91,20 @@ async def test_vehicle_picture_is_saved_once_and_shown_by_the_tracker(hass, clou
     assert cloud.endpoints().count("/vehicle/v1/carpicture/key") == 1
 
 
+async def test_disabled_pictures_skip_download_and_cache_creation(hass, cloud, tmp_path):
+    hass.config.config_dir = str(tmp_path)
+    (tmp_path / "www").mkdir()
+    entry = _entry(hass)
+    hass.config_entries.async_update_entry(entry, data={**entry.data, "vehicle_pictures": False})
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert "/vehicle/v1/carpicture/key" not in cloud.endpoints()
+    assert not (tmp_path / "www" / DOMAIN).exists()
+    assert "entity_picture" not in _state(hass, "device_tracker", "vehicle").attributes
+    assert _state(hass, "sensor", "battery").state == "76"
+
+
 async def test_last_trip_is_built_from_the_statuses(hass, cloud):
     entry = _entry(hass)
     cloud.status = {**STATUS, "dumpEnergy": 30000}
