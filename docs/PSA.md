@@ -59,6 +59,19 @@ If you'd rather not depend on the shared Render.com instance, you can self-host 
 its URL in the "Login service URL" field of the config flow's remote-login step instead of the
 default one.
 
+### Automatic login
+Stellantis sometimes rejects the refresh token (`invalid_grant`), which used to require a new
+manual login. Tick **"Store the credentials to log in again automatically"** on the remote-login
+step and the integration logs in again on its own through the login service when that happens,
+then closes the pending reauthentication. If the login fails, the usual reauthentication is asked
+for, and the next automatic attempt waits at least 30 minutes.
+
+With this option your e-mail and password are stored in the Home Assistant configuration entry,
+like the other clients of this integration do (Leapmotor, Uconnect, "2.0" apps); they are masked in
+the logs and redacted from the diagnostics. Untick the option on a later login to forget them.
+A [self-hosted](#remote-service) login service is recommended, so the credentials never leave
+your network.
+
 ### Manual
 <details><summary><b>Using browser console</b></summary>
 
@@ -80,6 +93,10 @@ Thanks to [@benbox69](https://github.com/benbox69) for creating this awesome ext
 
 ## Commands
 To use remote commands, the "E-remote" or "Connect Plus" service must be activated and configured in the vehicle.
+
+If this Home Assistant already activated an OTP for the account (its file is kept in
+`.storage/stellantis_vehicles`), it is used first and no new SMS is needed; each SMS activation
+registers one more device on the account (see [NOK:MAXNBTOOLS](#otp-error---nokmaxnbtools)).
 
 How to complete the OTP step and activate remote commands:
 <details><summary><b>New configuration</b></summary>

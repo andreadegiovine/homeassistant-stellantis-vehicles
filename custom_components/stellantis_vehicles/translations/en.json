@@ -22,7 +22,8 @@
         "data": {
           "email": "Email",
           "password": "Password",
-          "oauth_code_url": "Login service URL"
+          "oauth_code_url": "Login service URL",
+          "auto_login": "Store the credentials to log in again automatically when the session expires"
         }
       },
       "oauth_manual": {
