@@ -96,9 +96,11 @@ OAUTH_MANUAL_SCHEMA = vol.Schema({
 
 def OAUTH_REMOTE_SCHEMA(default_oauth_code_url=None):
     return vol.Schema({
-        vol.Required(CONF_EMAIL): str,
-        vol.Required(CONF_PASSWORD): str,
-        vol.Optional(FIELD_OAUTH_CODE_URL, default=default_oauth_code_url or OAUTH_CODE_URL): str
+        vol.Optional(CONF_EMAIL): str,
+        vol.Optional(CONF_PASSWORD): str,
+        vol.Optional(FIELD_OAUTH_CODE_URL, default=default_oauth_code_url or OAUTH_CODE_URL): str,
+        # A reopened flow resumes on this step, so it needs its own way to the manual method.
+        vol.Optional(FIELD_OAUTH_MANUAL_MODE, default=False): bool
     })
 
 def OTP_CONFIGURE_SCHEMA(default_remote_commands=False):
@@ -388,8 +390,15 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is None:
             return self.async_show_form(step_id="oauth_remote", data_schema=OAUTH_REMOTE_SCHEMA(self.data.get(FIELD_OAUTH_CODE_URL)), description_placeholders=TRANSLATION_PLACEHOLDERS)
 
+        if user_input.get(FIELD_OAUTH_MANUAL_MODE):
+            return await self.async_step_oauth_manual()
+
+        if not user_input.get(CONF_EMAIL) or not user_input.get(CONF_PASSWORD):
+            return self.async_show_form(step_id="oauth_remote", data_schema=OAUTH_REMOTE_SCHEMA(self.data.get(FIELD_OAUTH_CODE_URL)), description_placeholders=TRANSLATION_PLACEHOLDERS, errors={"base": "missing_credentials"})
+
         try:
             code_request = await self.stellantis.get_oauth_code(user_input[CONF_EMAIL], user_input[CONF_PASSWORD], user_input.get(FIELD_OAUTH_CODE_URL, OAUTH_CODE_URL))
+            oauth_code = code_request["code"]
         except Exception as e:
             message = self.get_error_message("get_oauth_code", e)
             if self.source == SOURCE_RECONFIGURE:
@@ -399,7 +408,7 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
             return await self.async_step_oauth_mode()
 
         self.data.update({FIELD_OAUTH_CODE_URL: user_input.get(FIELD_OAUTH_CODE_URL, OAUTH_CODE_URL)})
-        self.stellantis.save_config({"oauth_code": code_request["code"]})
+        self.stellantis.save_config({"oauth_code": oauth_code})
         return await self.async_step_get_access_token()
 
 
