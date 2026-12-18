@@ -88,6 +88,35 @@ async def test_psa_flow_creates_an_entry_without_a_client_key(hass):
     assert data["oauth"]["access_token"] == "at" and data["customer_id"].startswith("MN-")
 
 
+async def _psa_oauth_remote(hass):
+    result = await _start(hass, "MyPeugeot")
+    result = await _configure(hass, result, {"country_code": "IT"})
+    return await _configure(hass, result, {"oauth_manual_mode": False})
+
+
+async def test_psa_oauth_remote_can_switch_to_manual(hass):
+    result = await _psa_oauth_remote(hass)
+    assert result["step_id"] == "oauth_remote"
+    result = await _configure(hass, result, {"oauth_manual_mode": True})
+    assert result["step_id"] == "oauth_manual"
+
+
+async def test_psa_oauth_remote_asks_for_credentials(hass):
+    result = await _psa_oauth_remote(hass)
+    result = await _configure(hass, result, {"email": "user@example.com"})
+    assert result["step_id"] == "oauth_remote"
+    assert result["errors"] == {"base": "missing_credentials"}
+
+
+async def test_psa_oauth_remote_without_code_returns_to_mode(hass):
+    with patch(f"{PSA_OAUTH}.get_oauth_code", AsyncMock(return_value={})), \
+         patch(f"{PSA_OAUTH}.hass_notify", AsyncMock()):
+        result = await _psa_oauth_remote(hass)
+        result = await _configure(hass, result, {"email": "user@example.com", "password": "secret"})
+    assert result["step_id"] == "oauth_mode"
+    assert "no OAuth code" in result["errors"]["oauth_manual_mode"]
+
+
 async def test_psa_reauth_asks_for_a_new_login(hass):
     entry = MockConfigEntry(domain=DOMAIN, version=INTEGRATION_VERSION, unique_id="AP-1_MyPeugeot_IT", data={
         "mobile_app": "MyPeugeot", "country_code": "IT", "customer_id": "AP-1", "remote_commands": True,
@@ -97,6 +126,19 @@ async def test_psa_reauth_asks_for_a_new_login(hass):
     assert result["step_id"] == "reauth_confirm"
     result = await _configure(hass, result, {})
     assert result["step_id"] == "oauth_mode"
+
+
+async def test_psa_reauth_can_leave_oauth_remote_for_manual(hass):
+    entry = MockConfigEntry(domain=DOMAIN, version=INTEGRATION_VERSION, unique_id="AP-1_MyPeugeot_IT", data={
+        "mobile_app": "MyPeugeot", "country_code": "IT", "customer_id": "AP-1", "remote_commands": True,
+        "oauth": {"access_token": "a", "refresh_token": "r", "expires_in": (dt_util.utcnow() + timedelta(hours=1)).isoformat()}})
+    entry.add_to_hass(hass)
+    result = await entry.start_reauth_flow(hass)
+    result = await _configure(hass, result, {})
+    result = await _configure(hass, result, {"oauth_manual_mode": False})
+    assert result["step_id"] == "oauth_remote"
+    result = await _configure(hass, result, {"email": "user@example.com", "password": "secret", "oauth_manual_mode": True})
+    assert result["step_id"] == "oauth_manual"
 
 
 async def test_psa_reconfigure_offers_its_menu(hass):

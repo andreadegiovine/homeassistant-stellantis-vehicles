@@ -22,7 +22,8 @@
         "data": {
           "email": "E-pošta",
           "password": "Geslo",
-          "oauth_code_url": "URL storitve za prijavo"
+          "oauth_code_url": "URL storitve za prijavo",
+          "oauth_manual_mode": "Uporabi ročni način"
         }
       },
       "oauth_manual": {
@@ -61,6 +62,7 @@
     },
     "error": {
       "get_oauth_code": "Napaka pri pridobivanju OAuth kode",
+      "missing_credentials": "Vnesite e-pošto in geslo ali izberite ročni način",
       "get_access_token": "Napaka pri pridobivanju dostopnega žetona",
       "get_user_info": "Napaka pri pridobivanju uporabniških podatkov",
       "missing_user_info": "Manjkajo uporabniški podatki",

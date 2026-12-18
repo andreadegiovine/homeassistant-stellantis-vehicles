@@ -21,7 +21,8 @@
         "description": "Den här tjänsten [remote service]({oauth_remote_link}) simulerar en webbläsarinloggning mot den officiella webbplatsen",
         "data": {
           "email": "E-post",
-          "password": "Lösenord"
+          "password": "Lösenord",
+          "oauth_manual_mode": "Använd manuell metod"
         }
       },
       "oauth_manual": {
@@ -48,6 +49,7 @@
     },
     "error": {
       "get_oauth_code": "Fel vid hämtning av oauth kod",
+      "missing_credentials": "Ange e-post och lösenord, eller välj manuell metod",
       "get_access_token": "Fel vid hämtning av access token",
       "get_user_info": "Fel vid hämtning av användarinformation",
       "missing_user_info": "Saknar användardata",

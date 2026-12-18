@@ -22,7 +22,8 @@
         "data": {
           "email": "Email",
           "password": "Password",
-          "oauth_code_url": "Login service URL"
+          "oauth_code_url": "Login service URL",
+          "oauth_manual_mode": "Use the manual method"
         }
       },
       "oauth_manual": {
@@ -92,6 +93,7 @@
     },
     "error": {
       "get_oauth_code": "Get oauth code error",
+      "missing_credentials": "Enter your email and password, or tick the manual method",
       "get_access_token": "Get access token error",
       "get_user_info": "Get user info error",
       "missing_user_info": "Missing user info error",

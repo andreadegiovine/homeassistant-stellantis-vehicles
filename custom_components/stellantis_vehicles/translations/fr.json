@@ -22,7 +22,8 @@
         "data": {
           "email": "Email",
           "password": "Mot de passe",
-          "oauth_code_url": "URL de votre service hébergé"
+          "oauth_code_url": "URL de votre service hébergé",
+          "oauth_manual_mode": "Utiliser la méthode manuelle"
         }
       },
       "oauth_manual": {
@@ -61,6 +62,7 @@
     },
     "error": {
       "get_oauth_code": "Erreur lors de la récupération du code OAuth",
+      "missing_credentials": "Saisissez votre email et votre mot de passe, ou cochez la méthode manuelle",
       "get_access_token": "Erreur lors de la récupération du jeton d'accès",
       "get_user_info": "Erreur lors de la récupération des informations utilisateur",
       "missing_user_info": "Erreur informations utilisateur manquantes",
