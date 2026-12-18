@@ -695,9 +695,7 @@ class StellantisBaseDevice(StellantisBaseEntity, TrackerEntity):
     @property
     def entity_picture(self):
         """ Entity picture. """
-        if "picture" in self._coordinator._vehicle:
-            return str(self._coordinator._vehicle["picture"])
-        return None
+        return self._coordinator._vehicle.get("picture")
 
     @property
     def force_update(self):

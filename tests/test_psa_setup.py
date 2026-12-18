@@ -11,6 +11,7 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.stellantis_vehicles.client.psa.client import StellantisVehicles
 from custom_components.stellantis_vehicles.const import DOMAIN, INTEGRATION_VERSION
 
 CLIENT = "custom_components.stellantis_vehicles.client.psa.client.StellantisVehicles"
@@ -43,6 +44,19 @@ EXPECTED_ENTITIES = {
     "text": ['abrp_token'],
     "time": ['battery_charging_start'],
 }
+
+
+async def test_disabled_pictures_do_not_expose_the_remote_url_without_www(hass, tmp_path):
+    hass.config.config_dir = str(tmp_path)
+    client = StellantisVehicles(hass)
+    client.save_config({"vehicle_pictures": False})
+    vehicle = {"id": "psa-id-1", "vin": VIN, "motorization": "Electric", "pictures": ["https://example.com/car.png"]}
+    client.make_http_request = AsyncMock(return_value={"_embedded": {"vehicles": [vehicle]}})
+
+    [result] = await client.get_user_vehicles()
+
+    assert result["vin"] == VIN
+    assert result.get("picture") is None
 
 
 @pytest.fixture

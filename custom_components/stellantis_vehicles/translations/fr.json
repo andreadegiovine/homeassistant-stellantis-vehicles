@@ -46,6 +46,7 @@
       "options": {
         "data": {
           "notifications": "Activer les notifications persistantes",
+          "vehicle_pictures": "Télécharger et afficher les photos des véhicules",
           "anonymize_logs": "Anonymiser les données personnelles dans les journaux",
           "mqtt_live_updates": "Mettre à jour l'état du véhicule en direct via MQTT"
         }
