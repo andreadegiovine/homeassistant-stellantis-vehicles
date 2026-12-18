@@ -22,7 +22,8 @@
         "data": {
           "email": "Email",
           "password": "Password",
-          "oauth_code_url": "URL servizio remoto di login"
+          "oauth_code_url": "URL servizio remoto di login",
+          "auto_login": "Memorizza le credenziali per accedere di nuovo automaticamente alla scadenza della sessione"
         }
       },
       "oauth_manual": {

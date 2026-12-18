@@ -287,3 +287,106 @@ async def test_ssdp_reconfigure_with_a_new_pin_asks_for_a_new_sms(hass, ssdp):
     result = await _configure(hass, result, OPTIONS)
     assert (result["type"], result["reason"]) == ("abort", "reconfigure_successful")
     assert (entry.data["pin_code"], entry.data["remote_commands"]) == (sd.PIN, True)
+
+
+# -- PSA automatic login and OTP reuse -------------------------------------------
+
+async def _psa_remote_login(hass, login, remote_commands=False):
+    result = await _start(hass, "MyPeugeot")
+    result = await _configure(hass, result, {"country_code": "FR"})
+    result = await _configure(hass, result, {"oauth_manual_mode": False})
+    result = await _configure(hass, result, login)
+    assert result["step_id"] == "get_access_token"
+    return await _configure(hass, result, {"remote_commands": remote_commands})
+
+
+TOKENS = {"access_token": "at", "refresh_token": "rt", "expires_in": 3600}
+
+
+async def test_psa_auto_login_stores_the_credentials(hass):
+    with patch(f"{PSA_OAUTH}.get_oauth_code", AsyncMock(return_value={"code": "abc"})), \
+         patch(f"{PSA_OAUTH}.get_access_token", AsyncMock(return_value=TOKENS)):
+        result = await _psa_remote_login(hass, {"email": "user@example.com", "password": "secret", "oauth_code_url": "http://login:3000", "auto_login": True})
+        result = await _configure(hass, result, OPTIONS)
+    data = result["data"]
+    assert (data["auto_login"], data["email"], data["password"], data["oauth_code_url"]) == (True, "user@example.com", "secret", "http://login:3000")
+
+
+async def test_psa_without_auto_login_stores_no_credentials(hass):
+    with patch(f"{PSA_OAUTH}.get_oauth_code", AsyncMock(return_value={"code": "abc"})), \
+         patch(f"{PSA_OAUTH}.get_access_token", AsyncMock(return_value=TOKENS)):
+        result = await _psa_remote_login(hass, {"email": "user@example.com", "password": "secret"})
+        result = await _configure(hass, result, OPTIONS)
+    assert "password" not in result["data"] and "email" not in result["data"]
+
+
+async def test_psa_reauth_prefills_and_can_turn_auto_login_off(hass):
+    entry = MockConfigEntry(domain=DOMAIN, version=INTEGRATION_VERSION, unique_id="AP-1_MyPeugeot_FR", data={
+        "mobile_app": "MyPeugeot", "country_code": "FR", "customer_id": "AP-1", "remote_commands": False,
+        "auto_login": True, "email": "user@example.com", "password": "old",
+        "oauth": {"access_token": "a", "refresh_token": "r", "expires_in": (dt_util.utcnow() + timedelta(hours=1)).isoformat()}})
+    entry.add_to_hass(hass)
+    with patch(f"{PSA_OAUTH}.get_oauth_code", AsyncMock(return_value={"code": "abc"})), \
+         patch(f"{PSA_OAUTH}.get_access_token", AsyncMock(return_value=TOKENS)):
+        result = await entry.start_reauth_flow(hass)
+        result = await _configure(hass, result, {})
+        result = await _configure(hass, result, {"oauth_manual_mode": False})
+        assert result["step_id"] == "oauth_remote"
+        schema = {str(key): key for key in result["data_schema"].schema}
+        assert schema["email"].default() == "user@example.com"
+        assert schema["auto_login"].default() is True
+        result = await _configure(hass, result, {"email": "user@example.com", "password": "new", "auto_login": False})
+        result = await _configure(hass, result, {"remote_commands": False})
+        result = await _configure(hass, result, OPTIONS)
+    assert result["reason"] == "reauth_successful"
+    assert entry.data["auto_login"] is False and entry.data["password"] is None and entry.data["email"] is None
+
+
+@pytest.fixture
+def otp_file(hass, tmp_path):
+    """An OTP file of the AP-1 account, in a config folder of its own."""
+    hass.config.config_dir = str(tmp_path)
+    path = tmp_path / ".storage" / DOMAIN / "AP-1_otp.pickle"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"otp")
+    return path
+
+
+async def test_psa_remote_commands_reuse_the_existing_otp_without_sms(hass, otp_file):
+    mqtt_tokens = {"access_token": "m", "refresh_token": "mr", "expires_in": 3600}
+    with patch(f"{PSA_OAUTH}.get_oauth_code", AsyncMock(return_value={"code": "abc"})), \
+         patch(f"{PSA_OAUTH}.get_access_token", AsyncMock(return_value=TOKENS)), \
+         patch(f"{PSA_OAUTH}.get_user_info", AsyncMock(return_value=[{"customer": "AP-1"}])), \
+         patch(f"{PSA_OAUTH}.get_mqtt_access_token", AsyncMock(return_value=mqtt_tokens)), \
+         patch(f"{PSA_OAUTH}.get_otp_sms", AsyncMock()) as sms:
+        result = await _psa_remote_login(hass, {"email": "user@example.com", "password": "secret"}, remote_commands=True)
+        assert result["step_id"] == "options"
+        result = await _configure(hass, result, OPTIONS)
+    sms.assert_not_awaited()
+    assert result["data"]["remote_commands"] is True
+    assert result["data"]["mqtt"]["access_token"] == "m"
+
+
+async def test_psa_remote_commands_ask_for_an_sms_when_the_otp_is_refused(hass, otp_file):
+    from homeassistant.exceptions import ConfigEntryAuthFailed
+    with patch(f"{PSA_OAUTH}.get_oauth_code", AsyncMock(return_value={"code": "abc"})), \
+         patch(f"{PSA_OAUTH}.get_access_token", AsyncMock(return_value=TOKENS)), \
+         patch(f"{PSA_OAUTH}.get_user_info", AsyncMock(return_value=[{"customer": "AP-1"}])), \
+         patch(f"{PSA_OAUTH}.get_mqtt_access_token", AsyncMock(side_effect=ConfigEntryAuthFailed("invalid_grant"))), \
+         patch(f"{PSA_OAUTH}.get_otp_sms", AsyncMock()) as sms:
+        result = await _psa_remote_login(hass, {"email": "user@example.com", "password": "secret"}, remote_commands=True)
+    sms.assert_awaited_once()
+    assert result["step_id"] == "otp"
+
+
+async def test_psa_remote_commands_without_otp_file_ask_for_an_sms(hass, tmp_path):
+    hass.config.config_dir = str(tmp_path)
+    with patch(f"{PSA_OAUTH}.get_oauth_code", AsyncMock(return_value={"code": "abc"})), \
+         patch(f"{PSA_OAUTH}.get_access_token", AsyncMock(return_value=TOKENS)), \
+         patch(f"{PSA_OAUTH}.get_user_info", AsyncMock(return_value=[{"customer": "AP-1"}])), \
+         patch(f"{PSA_OAUTH}.get_mqtt_access_token", AsyncMock()) as mqtt_token, \
+         patch(f"{PSA_OAUTH}.get_otp_sms", AsyncMock()) as sms:
+        result = await _psa_remote_login(hass, {"email": "user@example.com", "password": "secret"}, remote_commands=True)
+    mqtt_token.assert_not_awaited()
+    sms.assert_awaited_once()
+    assert result["step_id"] == "otp"

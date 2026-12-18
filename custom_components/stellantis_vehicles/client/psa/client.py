@@ -13,6 +13,8 @@ import socket
 import random
 from typing import Any
 
+from homeassistant.config_entries import SOURCE_REAUTH
+from homeassistant.const import ( CONF_EMAIL, CONF_PASSWORD )
 from homeassistant.core import ( HomeAssistant, HassJob)
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.event import async_track_point_in_time
@@ -35,6 +37,8 @@ from ...const import (
     FIELD_MOBILE_APP,
     FIELD_COUNTRY_CODE,
     FIELD_MQTT_LIVE_UPDATES,
+    FIELD_OAUTH_CODE_URL,
+    FIELD_AUTO_LOGIN,
     COMMAND_STATUS_SUCCESS,
     ABRP_URL,
     ABRP_API_KEY
@@ -71,7 +75,8 @@ from .const import (
     MQTT_REFRESH_TOKEN_TTL,
     OTP_FILENAME,
     MQTT_TOKEN_RETRY_BACKOFF,
-    OAUTH_TOKEN_RETRY_BACKOFF
+    OAUTH_TOKEN_RETRY_BACKOFF,
+    AUTO_LOGIN_MIN_INTERVAL
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -305,7 +310,8 @@ class StellantisOauth(StellantisBase):
         oauth_code_request = await self.make_http_request(code_url or OAUTH_CODE_URL, 'POST', None, None, {"url": self.get_oauth_url(), "email": email, "password": password}, None, 300)
         if "code" in oauth_code_request:
             self.logger_filter.add_custom_value(oauth_code_request["code"])
-        _LOGGER.debug("OAuth code response: %s", oauth_code_request)
+        # The code is a credential: log the rest of the response, not the code.
+        _LOGGER.debug("OAuth code response: %s", {k: ("###" if k == "code" else v) for k, v in oauth_code_request.items()} if isinstance(oauth_code_request, dict) else oauth_code_request)
         return oauth_code_request
 
     @log_call
@@ -420,6 +426,8 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
         self._mqtt_lock = asyncio.Lock()
         # Refresh token rejected with invalid_grant; queued callers fail fast.
         self._oauth_rejected_refresh_token = None
+        # When the last automatic login through the login service was tried.
+        self._auto_login_attempt = None
 
         self._oauth_token_scheduled = None
         self._mqtt_token_scheduled = None
@@ -580,8 +588,61 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
             try:
                 await self._refresh_oauth_token_request()
             except ConfigEntryAuthFailed:
+                if await self._async_auto_login():
+                    return
                 self._oauth_rejected_refresh_token = refresh_token
                 raise
+
+    @property
+    def auto_login_enabled(self) -> bool:
+        """ Whether the account kept its credentials to log in again on its own. """
+        return bool(self.get_config(FIELD_AUTO_LOGIN) and self.get_config(CONF_EMAIL) and self.get_config(CONF_PASSWORD))
+
+    async def _async_auto_login(self) -> bool:
+        """Log in again through the login service after the refresh token was rejected.
+
+        Called with _oauth_refresh_lock held. Returns True once new OAuth
+        tokens are saved; False when the account has no stored credentials, an
+        attempt was made less than AUTO_LOGIN_MIN_INTERVAL ago, or the login
+        failed - the caller then falls back to the manual reauthentication.
+        """
+        if not self.auto_login_enabled:
+            return False
+        now = get_datetime()
+        if self._auto_login_attempt is not None and now - self._auto_login_attempt < AUTO_LOGIN_MIN_INTERVAL:
+            _LOGGER.debug("Automatic login already tried at %s, waiting before the next attempt", self._auto_login_attempt)
+            return False
+        self._auto_login_attempt = now
+        _LOGGER.info("OAuth refresh token rejected, logging in again through the login service")
+        try:
+            code_request = await self.get_oauth_code(self.get_config(CONF_EMAIL), self.get_config(CONF_PASSWORD), self.get_config(FIELD_OAUTH_CODE_URL) or OAUTH_CODE_URL)
+            code = code_request.get("code") if isinstance(code_request, dict) else None
+            if not code or not isinstance(code, str):
+                raise CommunicationError("the login service returned no code")
+            self.save_config({"oauth_code": code})
+            token_request = await self.get_access_token()
+            new_config = {
+                "access_token": token_request["access_token"],
+                "refresh_token": token_request["refresh_token"],
+                "expires_in": (get_datetime() + timedelta(seconds=int(token_request["expires_in"]))).isoformat()
+            }
+        except Exception as err:
+            _LOGGER.warning("Automatic login failed, a manual reauthentication is needed: %s", err)
+            return False
+        self.save_config({"oauth": new_config})
+        self.update_stored_config("oauth", new_config)
+        self._oauth_rejected_refresh_token = None
+        self._auto_login_attempt = None
+        _LOGGER.info("Logged in again automatically")
+        self._abort_reauth_flows()
+        return True
+
+    def _abort_reauth_flows(self) -> None:
+        """ A reauthentication started before the automatic login is no longer needed. """
+        if self._entry is None:
+            return
+        for flow in self._entry.async_get_active_flows(self._hass, {SOURCE_REAUTH}):
+            self._hass.config_entries.flow.async_abort(flow["flow_id"])
 
     @rate_limit(6, 1800) # 6 per 30 min
     async def _refresh_oauth_token_request(self) -> None:
@@ -775,6 +836,20 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
             _LOGGER.error("MQTT authentication error. To enable remote commands again please reconfigure the integration")
             return
         except ConfigEntryAuthFailed as err:
+            oauth_refresh_token = (self.get_config("oauth") or {}).get("refresh_token")
+            if oauth_refresh_token is not None and oauth_refresh_token == self._oauth_rejected_refresh_token:
+                # The OAuth refresh token is dead, not the OTP: the OAuth side
+                # already starts the reauthentication (or logs in again). Keep
+                # remote commands, which would otherwise need a new SMS, and
+                # retry once the OAuth tokens are back.
+                self._mqtt_token_retry = 0
+                _LOGGER.warning("MQTT token refresh needs new OAuth tokens, retrying in 30 minutes: %s", err)
+                next_run = get_datetime() + timedelta(minutes=30)
+                if self._shutting_down:
+                    return
+                next_job = HassJob(self.scheduled_mqtt_token_refresh, f"{DOMAIN} refresh mqtt token: {next_run}", cancel_on_shutdown=True)
+                self._mqtt_token_scheduled = async_track_point_in_time(self._hass, next_job, next_run)
+                return
             # OTP material missing or rejected (get_otp_code, the OTP token
             # request): nothing to retry, the entry has to be reconfigured.
             self._mqtt_token_retry = 0

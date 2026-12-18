@@ -1,5 +1,6 @@
 """Constants specific to the PSA (ex Groupe PSA) cloud client."""
 import os
+from datetime import timedelta
 import json
 
 with open(os.path.dirname(os.path.abspath(__file__)) + "/configs.json", "r") as f:
@@ -156,3 +157,7 @@ MQTT_TOKEN_RETRY_BACKOFF = (60, 120, 300, 600, 900)
 # Same schedule for the OAuth token refresh: retried on a capped backoff after a
 # transient failure instead of a flat 5-minute loop, and logged at WARNING.
 OAUTH_TOKEN_RETRY_BACKOFF = (60, 120, 300, 600, 900)
+
+# Minimum delay between two automatic logins through the login service, so a
+# wrong password or a broken service does not hammer the Stellantis login page.
+AUTO_LOGIN_MIN_INTERVAL = timedelta(minutes=30)
