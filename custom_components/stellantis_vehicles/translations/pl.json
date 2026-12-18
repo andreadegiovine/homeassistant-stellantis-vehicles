@@ -39,7 +39,8 @@
         "data": {
           "email": "Adres e-mail",
           "oauth_code_url": "Adres URL usługi logowania",
-          "password": "Hasło"
+          "password": "Hasło",
+          "oauth_manual_mode": "Użyj metody ręcznej"
         },
         "description": "Ta [zdalna usługa]({oauth_remote_link}) służy do symulowania logowania w przeglądarce na oficjalnej stronie internetowej. Możesz użyć domyślnej usługi hostowanej lub wskazać własne wdrożenie hostowane lokalnie"
       },
@@ -71,6 +72,7 @@
       "get_mqtt_access_token_nok_nok_blocked": "Przekroczono limit nieprawidłowo użytych kodów PIN. Uruchom ponownie proces konfiguracji",
       "get_mqtt_access_token_rate_limit": "Przekroczono limit żądań tokenu dostępu MQTT (6 dziennie)",
       "get_oauth_code": "Błąd podczas pobierania kodu OAuth",
+      "missing_credentials": "Podaj adres e-mail i hasło albo zaznacz metodę ręczną",
       "get_otp_sms": "Błąd podczas pobierania kodu OTP SMS",
       "get_user_info": "Błąd podczas pobierania informacji o użytkowniku",
       "missing_user_info": "Brak informacji o użytkowniku",

@@ -61,7 +61,7 @@
     },
     "error": {
       "get_oauth_code": "Foutmelding bij het verkrijgen van een OAuth-code",
-      "missing_credentials": "Vul je e-mail en wachtwoord in, of vink de handmatige methode aan",
+      "missing_credentials": "Vul je e-mail en wachtwoord in, of vink de manuele methode aan",
       "get_access_token": "Foutmelding bij het verkrijgen van een access token",
       "get_user_info": "Foutmelding bij het verkrijgen van gebruikersinformatie",
       "missing_user_info": "Foutmelding door ontbrekende gebruikersinformatie",

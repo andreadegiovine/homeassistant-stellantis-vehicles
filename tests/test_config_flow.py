@@ -114,7 +114,7 @@ async def test_psa_oauth_remote_without_code_returns_to_mode(hass):
         result = await _psa_oauth_remote(hass)
         result = await _configure(hass, result, {"email": "user@example.com", "password": "secret"})
     assert result["step_id"] == "oauth_mode"
-    assert "oauth_manual_mode" in result["errors"]
+    assert "no OAuth code" in result["errors"]["oauth_manual_mode"]
 
 
 async def test_psa_reauth_asks_for_a_new_login(hass):
