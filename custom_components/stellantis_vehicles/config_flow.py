@@ -97,10 +97,11 @@ OAUTH_MANUAL_SCHEMA = vol.Schema({
     vol.Required(FIELD_OAUTH_CODE): str
 })
 
-def OAUTH_REMOTE_SCHEMA(default_oauth_code_url=None, default_email=None, default_auto_login=False):
+def OAUTH_REMOTE_SCHEMA(default_oauth_code_url=None, default_email=None, default_auto_login=False, default_password=None):
     return vol.Schema({
         vol.Required(CONF_EMAIL, default=default_email) if default_email else vol.Required(CONF_EMAIL): str,
-        vol.Required(CONF_PASSWORD): str,
+        # Pre-filled only with a password the user already chose to store.
+        vol.Required(CONF_PASSWORD, default=default_password) if default_password else vol.Required(CONF_PASSWORD): str,
         vol.Optional(FIELD_OAUTH_CODE_URL, default=default_oauth_code_url or OAUTH_CODE_URL): str,
         # Store the credentials so the integration logs in again on its own
         # when Stellantis rejects the refresh token.
@@ -392,7 +393,7 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def async_step_oauth_remote(self, user_input=None):
         if user_input is None:
-            return self.async_show_form(step_id="oauth_remote", data_schema=OAUTH_REMOTE_SCHEMA(self.data.get(FIELD_OAUTH_CODE_URL), self.data.get(CONF_EMAIL), bool(self.data.get(FIELD_AUTO_LOGIN))), description_placeholders=TRANSLATION_PLACEHOLDERS)
+            return self.async_show_form(step_id="oauth_remote", data_schema=OAUTH_REMOTE_SCHEMA(self.data.get(FIELD_OAUTH_CODE_URL), self.data.get(CONF_EMAIL), bool(self.data.get(FIELD_AUTO_LOGIN)), self.data.get(CONF_PASSWORD) if self.data.get(FIELD_AUTO_LOGIN) else None), description_placeholders=TRANSLATION_PLACEHOLDERS)
 
         try:
             code_request = await self.stellantis.get_oauth_code(user_input[CONF_EMAIL], user_input[CONF_PASSWORD], user_input.get(FIELD_OAUTH_CODE_URL, OAUTH_CODE_URL))
@@ -638,9 +639,12 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
         self.data.update({FIELD_MOBILE_APP: entry_data[FIELD_MOBILE_APP], FIELD_COUNTRY_CODE: entry_data[FIELD_COUNTRY_CODE]})
         if FIELD_OAUTH_CODE_URL in entry_data:
             self.data.update({FIELD_OAUTH_CODE_URL: entry_data[FIELD_OAUTH_CODE_URL]})
-        # Pre-fill the login form; the password itself is typed again.
+        # Pre-fill the login form; the password only when it was stored for
+        # the automatic login (the user opted in to keeping it).
         if FIELD_AUTO_LOGIN in entry_data:
             self.data.update({FIELD_AUTO_LOGIN: entry_data[FIELD_AUTO_LOGIN], CONF_EMAIL: entry_data.get(CONF_EMAIL)})
+            if entry_data[FIELD_AUTO_LOGIN] and entry_data.get(CONF_PASSWORD):
+                self.data[CONF_PASSWORD] = entry_data[CONF_PASSWORD]
         # Carried over so a plain reauth (just refreshing the OAuth token) can't
         # silently disable remote commands or replace the account's real
         # customer_id with a freshly generated one - both get merged back onto

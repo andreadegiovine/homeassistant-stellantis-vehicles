@@ -3,6 +3,7 @@ from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
+import voluptuous as vol
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -335,11 +336,26 @@ async def test_psa_reauth_prefills_and_can_turn_auto_login_off(hass):
         schema = {str(key): key for key in result["data_schema"].schema}
         assert schema["email"].default() == "user@example.com"
         assert schema["auto_login"].default() is True
+        assert schema["password"].default() == "old"
         result = await _configure(hass, result, {"email": "user@example.com", "password": "new", "auto_login": False})
         result = await _configure(hass, result, {"remote_commands": False})
         result = await _configure(hass, result, OPTIONS)
     assert result["reason"] == "reauth_successful"
     assert entry.data["auto_login"] is False and entry.data["password"] is None and entry.data["email"] is None
+
+
+async def test_psa_reauth_does_not_prefill_a_password_without_auto_login(hass):
+    entry = MockConfigEntry(domain=DOMAIN, version=INTEGRATION_VERSION, unique_id="AP-1_MyPeugeot_FR", data={
+        "mobile_app": "MyPeugeot", "country_code": "FR", "customer_id": "AP-1", "remote_commands": False,
+        "auto_login": False, "email": None, "password": None,
+        "oauth": {"access_token": "a", "refresh_token": "r", "expires_in": (dt_util.utcnow() + timedelta(hours=1)).isoformat()}})
+    entry.add_to_hass(hass)
+    result = await entry.start_reauth_flow(hass)
+    result = await _configure(hass, result, {})
+    result = await _configure(hass, result, {"oauth_manual_mode": False})
+    assert result["step_id"] == "oauth_remote"
+    schema = {str(key): key for key in result["data_schema"].schema}
+    assert schema["password"].default is vol.UNDEFINED
 
 
 @pytest.fixture
