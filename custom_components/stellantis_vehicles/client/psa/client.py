@@ -664,11 +664,19 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
         url = self.apply_query_params(OAUTH_TOKEN_URL, OAUTH_REFRESH_TOKEN_QUERY_PARAMS)
         headers = self.apply_dict_params(OAUTH_TOKEN_HEADERS)
         token_request = await self.make_http_request(url, 'POST', headers)
+        previous_refresh_token = (self.get_config("oauth") or {}).get("refresh_token")
         new_config = {
             "access_token": token_request["access_token"],
             "refresh_token": token_request["refresh_token"],
             "expires_in": (get_datetime() + timedelta(seconds=int(token_request["expires_in"]))).isoformat()
         }
+        # One line per refresh, without any token: when Stellantis later
+        # rejects the refresh token, it shows what the last rotation was.
+        _LOGGER.info(
+            "OAuth token refreshed, valid until %s, refresh token %s",
+            new_config["expires_in"],
+            "rotated" if new_config["refresh_token"] != previous_refresh_token else "unchanged",
+        )
         # Persist first (save_config refreshes the log filter's masked values),
         # then log the raw response - so the freshly issued tokens are masked in
         # the line below instead of being registered by hand every rotation.
