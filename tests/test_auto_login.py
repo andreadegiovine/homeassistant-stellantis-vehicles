@@ -94,6 +94,28 @@ async def test_successful_login_closes_a_pending_reauth(hass):
     assert not _reauth_flows(hass)
 
 
+async def test_successful_login_resumes_coordinators_stopped_by_the_auth_failure(hass):
+    """A coordinator that raised ConfigEntryAuthFailed stops polling: the login must restart it."""
+    sv, entry, server = _make(hass, CREDENTIALS)
+
+    class FakeCoordinator:
+        def __init__(self, ok):
+            self.last_update_success = ok
+            self.refreshes = 0
+
+        async def async_request_refresh(self):
+            self.refreshes += 1
+
+    stopped, running = FakeCoordinator(False), FakeCoordinator(True)
+    sv._coordinator_dict = {"VIN1": stopped, "VIN2": running}
+
+    await sv.refresh_oauth_token_request()
+    await hass.async_block_till_done()
+
+    assert stopped.refreshes == 1
+    assert running.refreshes == 0
+
+
 async def test_without_stored_credentials_nothing_changes(hass):
     sv, entry, server = _make(hass)
 

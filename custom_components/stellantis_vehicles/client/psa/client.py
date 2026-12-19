@@ -635,7 +635,19 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
         self._auto_login_attempt = None
         _LOGGER.info("Logged in again automatically")
         self._abort_reauth_flows()
+        self._resume_coordinators()
         return True
+
+    def _resume_coordinators(self) -> None:
+        """ Restart the polling stopped by the earlier authentication failure.
+
+        DataUpdateCoordinator stops scheduling refreshes after it raised
+        ConfigEntryAuthFailed and only resumes on a reload: without this the
+        entities would stay unavailable although the new tokens are valid.
+        """
+        for coordinator in self._coordinator_dict.values():
+            if not coordinator.last_update_success:
+                self._hass.async_create_task(coordinator.async_request_refresh())
 
     def _abort_reauth_flows(self) -> None:
         """ A reauthentication started before the automatic login is no longer needed. """
