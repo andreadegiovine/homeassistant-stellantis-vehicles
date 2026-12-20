@@ -76,7 +76,9 @@ from .const import (
     OTP_FILENAME,
     MQTT_TOKEN_RETRY_BACKOFF,
     OAUTH_TOKEN_RETRY_BACKOFF,
-    AUTO_LOGIN_MIN_INTERVAL
+    AUTO_LOGIN_MIN_INTERVAL,
+    OAUTH_401_MIN_TOKEN_AGE,
+    OAUTH_401_PAUSE_AFTER_FAILED_REFRESH
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -160,6 +162,34 @@ class StellantisBase(BaseVehiclesClient):
         # with the same refresh token; Stellantis rotates it on use, so the
         # second one got invalid_grant and started a needless reauth.
         self._oauth_refresh_lock = asyncio.Lock()
+        # The access token this client sends and when it first sent it, and
+        # when the last OAuth refresh failed on the network or with a 5xx:
+        # both decide whether a 401 may rotate the token (see const.py).
+        self._oauth_token_in_use: tuple[str | None, datetime | None] = (None, None)
+        self._oauth_refresh_failed_at: datetime | None = None
+
+    def _note_oauth_token_use(self, headers) -> None:
+        token = (headers or {}).get("Authorization", "").removeprefix("Bearer ") or None
+        # Only the current token: a late request still carrying the previous
+        # one must not make the new token look older or younger than it is.
+        if token and token != self._oauth_token_in_use[0] and token == (self.get_config("oauth") or {}).get("access_token"):
+            self._oauth_token_in_use = (token, get_datetime())
+
+    def _reason_not_to_rotate_on_401(self, token) -> str | None:
+        """ Why a 401 on this access token must not rotate it, or None. """
+        now = get_datetime()
+        expires_in = (self.get_config("oauth") or {}).get("expires_in")
+        try:
+            if expires_in and datetime.fromisoformat(expires_in) <= now:
+                return None  # past its known expiry: the 401 is genuine
+        except (TypeError, ValueError):
+            pass
+        in_use, since = self._oauth_token_in_use
+        if token and token == in_use and since is not None and now - since < OAUTH_401_MIN_TOKEN_AGE:
+            return f"the access token is only {int((now - since).total_seconds())} s old"
+        if self._oauth_refresh_failed_at is not None and now - self._oauth_refresh_failed_at < OAUTH_401_PAUSE_AFTER_FAILED_REFRESH:
+            return "the last token refresh failed a few minutes ago"
+        return None
 
     def set_mobile_app(self, mobile_app, country_code):
         if mobile_app in MOBILE_APPS:
@@ -215,6 +245,7 @@ class StellantisBase(BaseVehiclesClient):
     async def make_http_request(self, url, method='GET', headers=None, params=None, json_data=None, data=None, timeout=60, _retried=False):
         """Perform an HTTP request and return the decoded JSON response."""
         self.start_session()
+        self._note_oauth_token_use(headers)
         try:
             _timeout = aiohttp.ClientTimeout(total=timeout)
             async with self._session.request(method, url, params=params, json=json_data, data=data, headers=headers, timeout=_timeout) as resp:
@@ -260,8 +291,14 @@ class StellantisBase(BaseVehiclesClient):
                         # refresh the token once and retry the same request
                         # before surfacing an error.
                         if not _retried and OAUTH_TOKEN_URL not in url:
-                            _LOGGER.debug("401 received, refreshing the OAuth token and retrying once")
                             rejected_token = (headers or {}).get("Authorization", "").removeprefix("Bearer ")
+                            reason = self._reason_not_to_rotate_on_401(rejected_token)
+                            if reason is not None:
+                                # Most likely a backend blip: rotating now risks
+                                # losing the refresh token (see const.py).
+                                _LOGGER.warning("HTTP 401 from the Stellantis API, not rotating the OAuth token: %s", reason)
+                                raise CommunicationError("Stellantis rejected the access token (HTTP 401)")
+                            _LOGGER.debug("401 received, refreshing the OAuth token and retrying once")
                             try:
                                 await self.refresh_oauth_token_request(rejected_token)
                             except (CommunicationError, RateLimitException) as refresh_err:
@@ -587,11 +624,18 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
                 raise ConfigEntryAuthFailed("Stellantis already rejected this refresh token (invalid_grant)")
             try:
                 await self._refresh_oauth_token_request()
+            except CommunicationError:
+                # Network error or 5xx: the answer may be lost after Stellantis
+                # already rotated the token. Hold off 401-triggered rotations.
+                self._oauth_refresh_failed_at = get_datetime()
+                raise
             except ConfigEntryAuthFailed:
                 if await self._async_auto_login():
                     return
                 self._oauth_rejected_refresh_token = refresh_token
                 raise
+            else:
+                self._oauth_refresh_failed_at = None
 
     @property
     def auto_login_enabled(self) -> bool:

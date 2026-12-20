@@ -161,3 +161,14 @@ OAUTH_TOKEN_RETRY_BACKOFF = (60, 120, 300, 600, 900)
 # Minimum delay between two automatic logins through the login service, so a
 # wrong password or a broken service does not hammer the Stellantis login page.
 AUTO_LOGIN_MIN_INTERVAL = timedelta(minutes=30)
+
+# A 401 from the car API normally means the access token expired, and the
+# client rotates it. But Stellantis rotates the refresh token on every use: when
+# its backend is unstable it answers 401 to valid tokens while the token server
+# returns 503s or drops connections, and a rotation whose answer is lost leaves
+# a dead refresh token (invalid_grant, forced reauth). So a 401 does not rotate
+# a token this client started using less than OAUTH_401_MIN_TOKEN_AGE ago, nor
+# within OAUTH_401_PAUSE_AFTER_FAILED_REFRESH of a refresh that failed on the
+# network or with a 5xx. The scheduled rotation is unchanged.
+OAUTH_401_MIN_TOKEN_AGE = timedelta(minutes=30)
+OAUTH_401_PAUSE_AFTER_FAILED_REFRESH = timedelta(minutes=10)
