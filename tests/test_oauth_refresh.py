@@ -1,5 +1,6 @@
 """OAuth token refresh serialization against a real Home Assistant instance."""
 import asyncio
+import pytest
 import json
 from datetime import timedelta
 
@@ -16,6 +17,7 @@ from custom_components.stellantis_vehicles.client.psa.const import (
     OAUTH_TOKEN_URL
 )
 from custom_components.stellantis_vehicles.client.psa.client import StellantisVehicles
+from custom_components.stellantis_vehicles.exceptions import CommunicationError
 
 
 def _make(hass, expires_in):
@@ -117,6 +119,7 @@ async def test_401_path_refreshes_once_and_skips_for_late_401(hass):
     session = sv._session = _StellantisSession(sv, server)
     # Headers built the way production builds them, while a0 is current.
     stale_headers = StellantisVehicles.apply_dict_params(sv, CAR_API_HEADERS)
+    sv._oauth_token_in_use = ("a0", dt_util.utcnow() - timedelta(hours=1))  # in use for an hour
 
     # a0 was rejected: refresh once, retry with a1.
     assert await sv.make_http_request("https://api.example/v1", "GET", dict(stale_headers)) == {"ok": True}
@@ -145,3 +148,59 @@ async def test_dead_refresh_token_is_sent_once_and_starts_one_reauth(hass):
     assert all(isinstance(r, ConfigEntryAuthFailed) for r in results[1:])
     flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
     assert [f["context"]["source"] for f in flows] == ["reauth"]
+
+
+# -- A 401 does not rotate a young token (#751) -------------------------------------
+
+async def _real_http(hass, expires_in):
+    sv, entry, server = _make(hass, expires_in)
+    del sv.make_http_request
+    session = sv._session = _StellantisSession(sv, server)
+
+    async def keep_the_fake_session():  # a failed request closes the session
+        sv._session = session
+    sv.close_session = keep_the_fake_session
+    return sv, entry, server, session, StellantisVehicles.apply_dict_params(sv, CAR_API_HEADERS)
+
+
+async def test_401_on_a_young_access_token_does_not_rotate_it(hass):
+    sv, entry, server, session, headers = await _real_http(hass, dt_util.utcnow() + timedelta(hours=12))
+
+    with pytest.raises(CommunicationError):
+        await sv.make_http_request("https://api.example/v1", "GET", dict(headers))
+
+    assert server["sent"] == []
+    assert entry.data["oauth"]["refresh_token"] == "r0"
+
+
+async def test_401_on_an_expired_access_token_rotates_it_even_when_young(hass):
+    sv, entry, server, session, headers = await _real_http(hass, dt_util.utcnow() - timedelta(minutes=1))
+
+    assert await sv.make_http_request("https://api.example/v1", "GET", dict(headers)) == {"ok": True}
+    assert server["sent"] == ["r0"]
+
+
+async def test_401_does_not_rotate_right_after_a_failed_refresh(hass):
+    sv, entry, server, session, headers = await _real_http(hass, dt_util.utcnow() + timedelta(hours=1))
+    sv._oauth_token_in_use = ("a0", dt_util.utcnow() - timedelta(hours=1))
+    request = session.request
+
+    def token_server_down(method, url, headers=None, **kwargs):
+        if url.startswith(OAUTH_TOKEN_URL):
+            return _Resp(503, {})
+        return request(method, url, headers=headers, **kwargs)
+
+    session.request = token_server_down
+    with pytest.raises(CommunicationError):
+        await sv.make_http_request("https://api.example/v1", "GET", dict(headers))  # 401 -> refresh -> 503
+    session.request = request
+    with pytest.raises(CommunicationError):
+        await sv.make_http_request("https://api.example/v2", "GET", dict(headers))  # 401 again: no rotation
+
+    assert server["sent"] == []  # the 503 never reached the fake token server's rotation
+    assert entry.data["oauth"]["refresh_token"] == "r0"
+
+    # Ten minutes later a 401 may rotate again.
+    sv._oauth_refresh_failed_at -= timedelta(minutes=11)
+    assert await sv.make_http_request("https://api.example/v3", "GET", dict(headers)) == {"ok": True}
+    assert server["sent"] == ["r0"]

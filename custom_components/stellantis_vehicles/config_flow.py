@@ -1,4 +1,5 @@
 import logging
+import os
 import voluptuous as vol
 from datetime import timedelta
 from uuid import uuid4
@@ -27,6 +28,7 @@ from .const import (
     FIELD_OAUTH_MANUAL_MODE,
     FIELD_OAUTH_CODE,
     FIELD_OAUTH_CODE_URL,
+    FIELD_AUTO_LOGIN,
     FIELD_REMOTE_COMMANDS,
     FIELD_SMS_CODE,
     FIELD_PIN_CODE,
@@ -60,7 +62,8 @@ from .client.leapmotor.const import (
 from .client.psa.const import (
     MOBILE_APPS,
     MQTT_REFRESH_TOKEN_TTL,
-    OAUTH_CODE_URL
+    OAUTH_CODE_URL,
+    OTP_FILENAME
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -94,11 +97,15 @@ OAUTH_MANUAL_SCHEMA = vol.Schema({
     vol.Required(FIELD_OAUTH_CODE): str
 })
 
-def OAUTH_REMOTE_SCHEMA(default_oauth_code_url=None):
+def OAUTH_REMOTE_SCHEMA(default_oauth_code_url=None, default_email=None, default_auto_login=False, default_password=None):
     return vol.Schema({
-        vol.Required(CONF_EMAIL): str,
-        vol.Required(CONF_PASSWORD): str,
-        vol.Optional(FIELD_OAUTH_CODE_URL, default=default_oauth_code_url or OAUTH_CODE_URL): str
+        vol.Required(CONF_EMAIL, default=default_email) if default_email else vol.Required(CONF_EMAIL): str,
+        # Pre-filled only with a password the user already chose to store.
+        vol.Required(CONF_PASSWORD, default=default_password) if default_password else vol.Required(CONF_PASSWORD): str,
+        vol.Optional(FIELD_OAUTH_CODE_URL, default=default_oauth_code_url or OAUTH_CODE_URL): str,
+        # Store the credentials so the integration logs in again on its own
+        # when Stellantis rejects the refresh token.
+        vol.Optional(FIELD_AUTO_LOGIN, default=default_auto_login): bool
     })
 
 def OTP_CONFIGURE_SCHEMA(default_remote_commands=False):
@@ -386,7 +393,7 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def async_step_oauth_remote(self, user_input=None):
         if user_input is None:
-            return self.async_show_form(step_id="oauth_remote", data_schema=OAUTH_REMOTE_SCHEMA(self.data.get(FIELD_OAUTH_CODE_URL)), description_placeholders=TRANSLATION_PLACEHOLDERS)
+            return self.async_show_form(step_id="oauth_remote", data_schema=OAUTH_REMOTE_SCHEMA(self.data.get(FIELD_OAUTH_CODE_URL), self.data.get(CONF_EMAIL), bool(self.data.get(FIELD_AUTO_LOGIN)), self.data.get(CONF_PASSWORD) if self.data.get(FIELD_AUTO_LOGIN) else None), description_placeholders=TRANSLATION_PLACEHOLDERS)
 
         try:
             code_request = await self.stellantis.get_oauth_code(user_input[CONF_EMAIL], user_input[CONF_PASSWORD], user_input.get(FIELD_OAUTH_CODE_URL, OAUTH_CODE_URL))
@@ -399,6 +406,12 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
             return await self.async_step_oauth_mode()
 
         self.data.update({FIELD_OAUTH_CODE_URL: user_input.get(FIELD_OAUTH_CODE_URL, OAUTH_CODE_URL)})
+        if user_input.get(FIELD_AUTO_LOGIN):
+            self.data.update({FIELD_AUTO_LOGIN: True, CONF_EMAIL: user_input[CONF_EMAIL], CONF_PASSWORD: user_input[CONF_PASSWORD]})
+        elif FIELD_AUTO_LOGIN in self.data:
+            # Turned off: forget the stored credentials (data_updates merges,
+            # so the keys are overwritten rather than removed).
+            self.data.update({FIELD_AUTO_LOGIN: False, CONF_EMAIL: None, CONF_PASSWORD: None})
         self.stellantis.save_config({"oauth_code": code_request["code"]})
         return await self.async_step_get_access_token()
 
@@ -480,6 +493,13 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
             self.data.update({"customer_id": user_info_request[0]["customer"]})
             self.stellantis.save_config({"customer_id": self.data["customer_id"]})
 
+            # The account already activated an OTP here: try it before asking
+            # Stellantis for a new SMS, which registers one more device on the
+            # account (they are limited, see NOKMAXNBTOOLS).
+            otp_token_request = await self._mqtt_token_from_existing_otp()
+            if otp_token_request is not None:
+                return await self._async_otp_done(otp_token_request)
+
             try:
                 await self.stellantis.get_otp_sms()
             except Exception as e:
@@ -505,6 +525,28 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
             self.errors[FIELD_OAUTH_MANUAL_MODE] = message
             return await self.async_step_oauth_mode()
 
+        return await self._async_otp_done(otp_token_request)
+
+
+    async def _mqtt_token_from_existing_otp(self):
+        """ MQTT tokens from the OTP file already on disk, or None to go through the SMS. """
+        otp_file_path = self.hass.config.path(".storage", DOMAIN, OTP_FILENAME.replace("{#customer_id#}", str(self.data["customer_id"])))
+        if not await self.hass.async_add_executor_job(os.path.isfile, otp_file_path):
+            return None
+        try:
+            otp_token_request = await self.stellantis.get_mqtt_access_token()
+        except Exception as e:
+            _LOGGER.info("The existing OTP could not be used, asking for a new SMS: %s", e)
+            otp_token_request = None
+        if not isinstance(otp_token_request, dict) or "access_token" not in otp_token_request or "refresh_token" not in otp_token_request:
+            # Do not keep an OTP object that did not work: the SMS step builds a new one.
+            self.stellantis.otp = None
+            return None
+        _LOGGER.info("Remote commands enabled with the existing OTP, no SMS needed")
+        return otp_token_request
+
+
+    async def _async_otp_done(self, otp_token_request):
         self.data.update({"mqtt": {
             "access_token": otp_token_request["access_token"],
             "refresh_token": otp_token_request["refresh_token"],
@@ -597,6 +639,12 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
         self.data.update({FIELD_MOBILE_APP: entry_data[FIELD_MOBILE_APP], FIELD_COUNTRY_CODE: entry_data[FIELD_COUNTRY_CODE]})
         if FIELD_OAUTH_CODE_URL in entry_data:
             self.data.update({FIELD_OAUTH_CODE_URL: entry_data[FIELD_OAUTH_CODE_URL]})
+        # Pre-fill the login form; the password only when it was stored for
+        # the automatic login (the user opted in to keeping it).
+        if FIELD_AUTO_LOGIN in entry_data:
+            self.data.update({FIELD_AUTO_LOGIN: entry_data[FIELD_AUTO_LOGIN], CONF_EMAIL: entry_data.get(CONF_EMAIL)})
+            if entry_data[FIELD_AUTO_LOGIN] and entry_data.get(CONF_PASSWORD):
+                self.data[CONF_PASSWORD] = entry_data[CONF_PASSWORD]
         # Carried over so a plain reauth (just refreshing the OAuth token) can't
         # silently disable remote commands or replace the account's real
         # customer_id with a freshly generated one - both get merged back onto

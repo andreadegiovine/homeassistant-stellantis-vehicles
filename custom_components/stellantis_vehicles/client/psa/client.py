@@ -13,6 +13,8 @@ import socket
 import random
 from typing import Any
 
+from homeassistant.config_entries import SOURCE_REAUTH
+from homeassistant.const import ( CONF_EMAIL, CONF_PASSWORD )
 from homeassistant.core import ( HomeAssistant, HassJob)
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.event import async_track_point_in_time
@@ -35,6 +37,8 @@ from ...const import (
     FIELD_MOBILE_APP,
     FIELD_COUNTRY_CODE,
     FIELD_MQTT_LIVE_UPDATES,
+    FIELD_OAUTH_CODE_URL,
+    FIELD_AUTO_LOGIN,
     COMMAND_STATUS_SUCCESS,
     ABRP_URL,
     ABRP_API_KEY
@@ -71,7 +75,10 @@ from .const import (
     MQTT_REFRESH_TOKEN_TTL,
     OTP_FILENAME,
     MQTT_TOKEN_RETRY_BACKOFF,
-    OAUTH_TOKEN_RETRY_BACKOFF
+    OAUTH_TOKEN_RETRY_BACKOFF,
+    AUTO_LOGIN_MIN_INTERVAL,
+    OAUTH_401_MIN_TOKEN_AGE,
+    OAUTH_401_PAUSE_AFTER_FAILED_REFRESH
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -155,6 +162,34 @@ class StellantisBase(BaseVehiclesClient):
         # with the same refresh token; Stellantis rotates it on use, so the
         # second one got invalid_grant and started a needless reauth.
         self._oauth_refresh_lock = asyncio.Lock()
+        # The access token this client sends and when it first sent it, and
+        # when the last OAuth refresh failed on the network or with a 5xx:
+        # both decide whether a 401 may rotate the token (see const.py).
+        self._oauth_token_in_use: tuple[str | None, datetime | None] = (None, None)
+        self._oauth_refresh_failed_at: datetime | None = None
+
+    def _note_oauth_token_use(self, headers) -> None:
+        token = (headers or {}).get("Authorization", "").removeprefix("Bearer ") or None
+        # Only the current token: a late request still carrying the previous
+        # one must not make the new token look older or younger than it is.
+        if token and token != self._oauth_token_in_use[0] and token == (self.get_config("oauth") or {}).get("access_token"):
+            self._oauth_token_in_use = (token, get_datetime())
+
+    def _reason_not_to_rotate_on_401(self, token) -> str | None:
+        """ Why a 401 on this access token must not rotate it, or None. """
+        now = get_datetime()
+        expires_in = (self.get_config("oauth") or {}).get("expires_in")
+        try:
+            if expires_in and datetime.fromisoformat(expires_in) <= now:
+                return None  # past its known expiry: the 401 is genuine
+        except (TypeError, ValueError):
+            pass
+        in_use, since = self._oauth_token_in_use
+        if token and token == in_use and since is not None and now - since < OAUTH_401_MIN_TOKEN_AGE:
+            return f"the access token is only {int((now - since).total_seconds())} s old"
+        if self._oauth_refresh_failed_at is not None and now - self._oauth_refresh_failed_at < OAUTH_401_PAUSE_AFTER_FAILED_REFRESH:
+            return "the last token refresh failed a few minutes ago"
+        return None
 
     def set_mobile_app(self, mobile_app, country_code):
         if mobile_app in MOBILE_APPS:
@@ -210,6 +245,7 @@ class StellantisBase(BaseVehiclesClient):
     async def make_http_request(self, url, method='GET', headers=None, params=None, json_data=None, data=None, timeout=60, _retried=False):
         """Perform an HTTP request and return the decoded JSON response."""
         self.start_session()
+        self._note_oauth_token_use(headers)
         try:
             _timeout = aiohttp.ClientTimeout(total=timeout)
             async with self._session.request(method, url, params=params, json=json_data, data=data, headers=headers, timeout=_timeout) as resp:
@@ -255,8 +291,14 @@ class StellantisBase(BaseVehiclesClient):
                         # refresh the token once and retry the same request
                         # before surfacing an error.
                         if not _retried and OAUTH_TOKEN_URL not in url:
-                            _LOGGER.debug("401 received, refreshing the OAuth token and retrying once")
                             rejected_token = (headers or {}).get("Authorization", "").removeprefix("Bearer ")
+                            reason = self._reason_not_to_rotate_on_401(rejected_token)
+                            if reason is not None:
+                                # Most likely a backend blip: rotating now risks
+                                # losing the refresh token (see const.py).
+                                _LOGGER.warning("HTTP 401 from the Stellantis API, not rotating the OAuth token: %s", reason)
+                                raise CommunicationError("Stellantis rejected the access token (HTTP 401)")
+                            _LOGGER.debug("401 received, refreshing the OAuth token and retrying once")
                             try:
                                 await self.refresh_oauth_token_request(rejected_token)
                             except (CommunicationError, RateLimitException) as refresh_err:
@@ -305,7 +347,8 @@ class StellantisOauth(StellantisBase):
         oauth_code_request = await self.make_http_request(code_url or OAUTH_CODE_URL, 'POST', None, None, {"url": self.get_oauth_url(), "email": email, "password": password}, None, 300)
         if "code" in oauth_code_request:
             self.logger_filter.add_custom_value(oauth_code_request["code"])
-        _LOGGER.debug("OAuth code response: %s", oauth_code_request)
+        # The code is a credential: log the rest of the response, not the code.
+        _LOGGER.debug("OAuth code response: %s", {k: ("###" if k == "code" else v) for k, v in oauth_code_request.items()} if isinstance(oauth_code_request, dict) else oauth_code_request)
         return oauth_code_request
 
     @log_call
@@ -420,6 +463,8 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
         self._mqtt_lock = asyncio.Lock()
         # Refresh token rejected with invalid_grant; queued callers fail fast.
         self._oauth_rejected_refresh_token = None
+        # When the last automatic login through the login service was tried.
+        self._auto_login_attempt = None
 
         self._oauth_token_scheduled = None
         self._mqtt_token_scheduled = None
@@ -579,9 +624,81 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
                 raise ConfigEntryAuthFailed("Stellantis already rejected this refresh token (invalid_grant)")
             try:
                 await self._refresh_oauth_token_request()
+            except CommunicationError:
+                # Network error or 5xx: the answer may be lost after Stellantis
+                # already rotated the token. Hold off 401-triggered rotations.
+                self._oauth_refresh_failed_at = get_datetime()
+                raise
             except ConfigEntryAuthFailed:
+                if await self._async_auto_login():
+                    return
                 self._oauth_rejected_refresh_token = refresh_token
                 raise
+            else:
+                self._oauth_refresh_failed_at = None
+
+    @property
+    def auto_login_enabled(self) -> bool:
+        """ Whether the account kept its credentials to log in again on its own. """
+        return bool(self.get_config(FIELD_AUTO_LOGIN) and self.get_config(CONF_EMAIL) and self.get_config(CONF_PASSWORD))
+
+    async def _async_auto_login(self) -> bool:
+        """Log in again through the login service after the refresh token was rejected.
+
+        Called with _oauth_refresh_lock held. Returns True once new OAuth
+        tokens are saved; False when the account has no stored credentials, an
+        attempt was made less than AUTO_LOGIN_MIN_INTERVAL ago, or the login
+        failed - the caller then falls back to the manual reauthentication.
+        """
+        if not self.auto_login_enabled:
+            return False
+        now = get_datetime()
+        if self._auto_login_attempt is not None and now - self._auto_login_attempt < AUTO_LOGIN_MIN_INTERVAL:
+            _LOGGER.debug("Automatic login already tried at %s, waiting before the next attempt", self._auto_login_attempt)
+            return False
+        self._auto_login_attempt = now
+        _LOGGER.info("OAuth refresh token rejected, logging in again through the login service")
+        try:
+            code_request = await self.get_oauth_code(self.get_config(CONF_EMAIL), self.get_config(CONF_PASSWORD), self.get_config(FIELD_OAUTH_CODE_URL) or OAUTH_CODE_URL)
+            code = code_request.get("code") if isinstance(code_request, dict) else None
+            if not code or not isinstance(code, str):
+                raise CommunicationError("the login service returned no code")
+            self.save_config({"oauth_code": code})
+            token_request = await self.get_access_token()
+            new_config = {
+                "access_token": token_request["access_token"],
+                "refresh_token": token_request["refresh_token"],
+                "expires_in": (get_datetime() + timedelta(seconds=int(token_request["expires_in"]))).isoformat()
+            }
+        except Exception as err:
+            _LOGGER.warning("Automatic login failed, a manual reauthentication is needed: %s", err)
+            return False
+        self.save_config({"oauth": new_config})
+        self.update_stored_config("oauth", new_config)
+        self._oauth_rejected_refresh_token = None
+        self._auto_login_attempt = None
+        _LOGGER.info("Logged in again automatically")
+        self._abort_reauth_flows()
+        self._resume_coordinators()
+        return True
+
+    def _resume_coordinators(self) -> None:
+        """ Restart the polling stopped by the earlier authentication failure.
+
+        DataUpdateCoordinator stops scheduling refreshes after it raised
+        ConfigEntryAuthFailed and only resumes on a reload: without this the
+        entities would stay unavailable although the new tokens are valid.
+        """
+        for coordinator in self._coordinator_dict.values():
+            if not coordinator.last_update_success:
+                self._hass.async_create_task(coordinator.async_request_refresh())
+
+    def _abort_reauth_flows(self) -> None:
+        """ A reauthentication started before the automatic login is no longer needed. """
+        if self._entry is None:
+            return
+        for flow in self._entry.async_get_active_flows(self._hass, {SOURCE_REAUTH}):
+            self._hass.config_entries.flow.async_abort(flow["flow_id"])
 
     @rate_limit(6, 1800) # 6 per 30 min
     async def _refresh_oauth_token_request(self) -> None:
@@ -591,11 +708,19 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
         url = self.apply_query_params(OAUTH_TOKEN_URL, OAUTH_REFRESH_TOKEN_QUERY_PARAMS)
         headers = self.apply_dict_params(OAUTH_TOKEN_HEADERS)
         token_request = await self.make_http_request(url, 'POST', headers)
+        previous_refresh_token = (self.get_config("oauth") or {}).get("refresh_token")
         new_config = {
             "access_token": token_request["access_token"],
             "refresh_token": token_request["refresh_token"],
             "expires_in": (get_datetime() + timedelta(seconds=int(token_request["expires_in"]))).isoformat()
         }
+        # One line per refresh, without any token: when Stellantis later
+        # rejects the refresh token, it shows what the last rotation was.
+        _LOGGER.info(
+            "OAuth token refreshed, valid until %s, refresh token %s",
+            new_config["expires_in"],
+            "rotated" if new_config["refresh_token"] != previous_refresh_token else "unchanged",
+        )
         # Persist first (save_config refreshes the log filter's masked values),
         # then log the raw response - so the freshly issued tokens are masked in
         # the line below instead of being registered by hand every rotation.
@@ -775,6 +900,20 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
             _LOGGER.error("MQTT authentication error. To enable remote commands again please reconfigure the integration")
             return
         except ConfigEntryAuthFailed as err:
+            oauth_refresh_token = (self.get_config("oauth") or {}).get("refresh_token")
+            if oauth_refresh_token is not None and oauth_refresh_token == self._oauth_rejected_refresh_token:
+                # The OAuth refresh token is dead, not the OTP: the OAuth side
+                # already starts the reauthentication (or logs in again). Keep
+                # remote commands, which would otherwise need a new SMS, and
+                # retry once the OAuth tokens are back.
+                self._mqtt_token_retry = 0
+                _LOGGER.warning("MQTT token refresh needs new OAuth tokens, retrying in 30 minutes: %s", err)
+                next_run = get_datetime() + timedelta(minutes=30)
+                if self._shutting_down:
+                    return
+                next_job = HassJob(self.scheduled_mqtt_token_refresh, f"{DOMAIN} refresh mqtt token: {next_run}", cancel_on_shutdown=True)
+                self._mqtt_token_scheduled = async_track_point_in_time(self._hass, next_job, next_run)
+                return
             # OTP material missing or rejected (get_otp_code, the OTP token
             # request): nothing to retry, the entry has to be reconfigured.
             self._mqtt_token_retry = 0

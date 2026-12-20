@@ -45,6 +45,9 @@ FIELD_COUNTRY_CODE = "country_code"
 FIELD_OAUTH_MANUAL_MODE = "oauth_manual_mode"
 FIELD_OAUTH_CODE = "oauth_code"
 FIELD_OAUTH_CODE_URL = "oauth_code_url"
+# Keep the remote login credentials to log in again on its own when Stellantis
+# rejects the refresh token, instead of waiting for a manual reauthentication.
+FIELD_AUTO_LOGIN = "auto_login"
 FIELD_REMOTE_COMMANDS = "remote_commands"
 FIELD_SMS_CODE = "sms_code"
 FIELD_PIN_CODE = "pin_code"
