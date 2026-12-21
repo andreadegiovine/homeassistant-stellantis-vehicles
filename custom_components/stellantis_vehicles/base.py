@@ -662,9 +662,12 @@ class StellantisBaseEntity(CoordinatorEntity):
             # Read the autonomy from the current payload rather than from the
             # retained sensor cache: the cache keeps the previous value when the
             # field is absent (sleeping car), so a stale 0 would zero a fresh
-            # battery level and freeze the sensor.
+            # battery level and freeze the sensor. Also skip the guard when a
+            # charge just finished, as the API can report 100% with autonomy 0
+            # until the vehicle wakes up.
             autonomy = self.get_value_from_map(["energies", {"type": "Electric"}, "autonomy"])
-            if value > 90 and autonomy is not None and autonomy == 0:
+            charging_status = self.get_value_from_map(["energies", {"type": "Electric"}, "extension", "electric", "charging", "status"])
+            if value > 90 and autonomy is not None and autonomy == 0 and charging_status != "Finished":
                 # https://github.com/andreadegiovine/homeassistant-stellantis-vehicles/pull/476
                 value = 0
 
@@ -840,10 +843,17 @@ class StellantisBaseSensor(StellantisRestoreSensor):
 
     def coordinator_update(self):
         """ Coordinator update. """
-        if self.value_was_updated():
+        previous_raw = self._coordinator._sensors.get(self._key)
+        new_value = self.get_value(self._value_map)
+        raw_changed = previous_raw != self._coordinator._sensors.get(self._key)
+        # Re-evaluate transformed values (e.g. battery recovering once autonomy
+        # becomes non-zero, or capacity/residual after toggling correction) even
+        # when the raw cached value did not change. Skip battery_charging_end
+        # because its value is computed relative to current wall-clock time.
+        if raw_changed or (self._key != "battery_charging_end" and new_value is not None and new_value != self._attr_native_value):
             label = self._coordinator.get_translation("component.stellantis_vehicles.entity.sensor.mileage.state_attributes.last_updated.name", "last_updated")
             self._attr_extra_state_attributes[label] = self.get_updated_at_from_map(self._updated_at_map)
-            self._attr_native_value = self.get_value(self._value_map)
+            self._attr_native_value = new_value
 
 
 class StellantisBaseBinarySensor(StellantisBaseEntity, BinarySensorEntity):

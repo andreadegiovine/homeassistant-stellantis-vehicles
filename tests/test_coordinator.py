@@ -1,13 +1,15 @@
 """The PSA coordinator on top of the shared coordinator hooks."""
-from unittest.mock import AsyncMock, MagicMock
-from datetime import datetime
+from unittest.mock import AsyncMock, MagicMock, patch
+from datetime import UTC, datetime, timedelta
 
 from homeassistant.components.binary_sensor import BinarySensorEntityDescription
+from homeassistant.components.sensor import SensorEntityDescription
 
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.stellantis_vehicles.const import DOMAIN
-from custom_components.stellantis_vehicles.base import StellantisBaseBinarySensor
+from custom_components.stellantis_vehicles import base
+from custom_components.stellantis_vehicles.const import DOMAIN, SENSORS_DEFAULT
+from custom_components.stellantis_vehicles.base import StellantisBaseBinarySensor, StellantisBaseSensor
 from custom_components.stellantis_vehicles.client.psa.coordinator import PsaVehicleCoordinator
 
 VEHICLE = {"vin": "VR3TESTVIN0000001", "type": "Electric"}
@@ -140,3 +142,127 @@ async def test_mqtt_preconditioning_uses_status_source_time(hass):
     apply(off_time, 7, 0)
     assert entity.is_on is False
     assert datetime.fromisoformat(entity.extra_state_attributes[label]) == datetime.fromisoformat(off_time)
+
+
+def _battery_payload(updated_at, level, autonomy, charging_status="Disconnected", remaining_time=None):
+    charging = {"status": charging_status}
+    if remaining_time is not None:
+        charging["remainingTime"] = remaining_time
+    return {
+        "updatedAt": updated_at,
+        "energies": [{
+            "type": "Electric",
+            "level": level,
+            "autonomy": autonomy,
+            "createdAt": updated_at,
+            "extension": {"electric": {"charging": charging}},
+        }],
+        "energy": [{"type": "Electric", "updatedAt": updated_at}],
+    }
+
+
+async def test_battery_recovers_after_zero_autonomy_guard(hass):
+    """A battery zeroed by the autonomy==0 guard must recover once autonomy is non-zero, even if raw level stays 100."""
+    t1 = "2026-12-20T23:58:56Z"
+    t2 = "2026-12-21T01:00:00Z"
+    t3 = "2026-12-21T06:53:50Z"
+    t4 = "2026-12-21T07:00:00Z"
+    coordinator, _ = _make(hass, _battery_payload(t1, 100.0, 0, "Disconnected"))
+    coordinator.data = await coordinator._async_update_data()
+    spec = SENSORS_DEFAULT["battery"]
+    entity = StellantisBaseSensor(
+        coordinator,
+        SensorEntityDescription(key="battery", translation_key="battery"),
+        spec["value_map"],
+        spec["updated_at_map"],
+    )
+    label = coordinator.get_translation(
+        "component.stellantis_vehicles.entity.sensor.mileage.state_attributes.last_updated.name",
+        "last_updated",
+    )
+
+    entity.coordinator_update()
+    assert entity.native_value == 0
+    assert entity.extra_state_attributes[label] == t1
+
+    # Same guarded state on a later poll does not churn Last updated.
+    coordinator.data = _battery_payload(t2, 100.0, 0, "Disconnected")
+    entity.coordinator_update()
+    assert entity.native_value == 0
+    assert entity.extra_state_attributes[label] == t1
+
+    # Once autonomy becomes non-zero, battery recovers to 100 even though raw level is still 100.0.
+    coordinator.data = _battery_payload(t3, 100.0, 44, "Disconnected")
+    entity.coordinator_update()
+    assert entity.native_value == 100
+    assert entity.extra_state_attributes[label] == t3
+
+    # Stable 100% with non-zero autonomy does not churn Last updated.
+    coordinator.data = _battery_payload(t4, 100.0, 44, "Disconnected")
+    entity.coordinator_update()
+    assert entity.native_value == 100
+    assert entity.extra_state_attributes[label] == t3
+
+
+async def test_battery_not_zeroed_when_charging_finished_with_zero_autonomy(hass):
+    """Finishing a charge with autonomy==0 must keep 100% instead of dropping to 0%."""
+    t1 = "2026-12-20T23:58:56Z"
+    coordinator, _ = _make(hass, _battery_payload(t1, 100.0, 0, "Finished"))
+    coordinator.data = await coordinator._async_update_data()
+    spec = SENSORS_DEFAULT["battery"]
+    entity = StellantisBaseSensor(
+        coordinator,
+        SensorEntityDescription(key="battery", translation_key="battery"),
+        spec["value_map"],
+        spec["updated_at_map"],
+    )
+
+    label = coordinator.get_translation(
+        "component.stellantis_vehicles.entity.sensor.mileage.state_attributes.last_updated.name",
+        "last_updated",
+    )
+
+    entity.coordinator_update()
+    assert entity.native_value == 100
+    assert entity.extra_state_attributes[label] == t1
+
+
+async def test_battery_charging_end_does_not_churn_when_remaining_time_unchanged(hass):
+    """battery_charging_end must not churn on wall-clock ticks when remainingTime is unchanged, and still update when it changes."""
+    t1 = "2026-12-21T10:00:00Z"
+    t2 = "2026-12-21T10:05:00Z"
+    t3 = "2026-12-21T10:10:00Z"
+    now = [datetime(2026, 12, 21, 10, 0, 0, tzinfo=UTC)]
+    coordinator, _ = _make(hass, _battery_payload(t1, 50.0, 120, "InProgress", remaining_time="PT2H00M"))
+    coordinator.data = await coordinator._async_update_data()
+    spec = SENSORS_DEFAULT["battery_charging_end"]
+    entity = StellantisBaseSensor(
+        coordinator,
+        SensorEntityDescription(key="battery_charging_end", translation_key="battery_charging_end"),
+        spec["value_map"],
+        spec["updated_at_map"],
+    )
+    label = coordinator.get_translation(
+        "component.stellantis_vehicles.entity.sensor.mileage.state_attributes.last_updated.name",
+        "last_updated",
+    )
+
+    with patch.object(base, "get_datetime", lambda date=None: date or now[0]):
+        entity.coordinator_update()
+        first_end = now[0] + timedelta(hours=2)
+        assert entity.native_value == first_end
+        assert entity.extra_state_attributes[label] == t1
+
+        # Wall-clock advances, but raw remainingTime is unchanged: keep previous state and Last updated.
+        now[0] = datetime(2026, 12, 21, 10, 5, 0, tzinfo=UTC)
+        coordinator.data = _battery_payload(t2, 50.0, 120, "InProgress", remaining_time="PT2H00M")
+        entity.coordinator_update()
+        assert entity.native_value == first_end
+        assert entity.extra_state_attributes[label] == t1
+
+        # Once raw remainingTime changes, recompute against current wall-clock time.
+        now[0] = datetime(2026, 12, 21, 10, 10, 0, tzinfo=UTC)
+        coordinator.data = _battery_payload(t3, 55.0, 130, "InProgress", remaining_time="PT1H50M")
+        entity.coordinator_update()
+        assert entity.native_value == now[0] + timedelta(hours=1, minutes=50)
+        assert entity.extra_state_attributes[label] == t3
