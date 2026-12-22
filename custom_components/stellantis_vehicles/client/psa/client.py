@@ -155,6 +155,8 @@ class StellantisBase(BaseVehiclesClient):
         # with the same refresh token; Stellantis rotates it on use, so the
         # second one got invalid_grant and started a needless reauth.
         self._oauth_refresh_lock = asyncio.Lock()
+        # Refresh token rejected with invalid_grant; queued callers fail fast.
+        self._oauth_rejected_refresh_token = None
 
     def set_mobile_app(self, mobile_app, country_code):
         if mobile_app in MOBILE_APPS:
@@ -254,7 +256,7 @@ class StellantisBase(BaseVehiclesClient):
                         # short-lived blip right after a token rotation, so
                         # refresh the token once and retry the same request
                         # before surfacing an error.
-                        if not _retried and OAUTH_TOKEN_URL not in url:
+                        if not _retried and self.replace_placeholders(OAUTH_TOKEN_URL) not in url:
                             _LOGGER.debug("401 received, refreshing the OAuth token and retrying once")
                             rejected_token = (headers or {}).get("Authorization", "").removeprefix("Bearer ")
                             try:
@@ -293,6 +295,55 @@ class StellantisBase(BaseVehiclesClient):
             await self.close_session()
             _LOGGER.exception("Unexpected error during request to %s", url)
             raise
+
+    @log_call
+    async def refresh_oauth_token_request(self, stale_access_token: str | None = None) -> None:
+        """Refresh the OAuth tokens unless stale_access_token (default: the current one) was already replaced."""
+        stale_access_token = stale_access_token or (self.get_config("oauth") or {}).get("access_token")
+        async with self._oauth_refresh_lock:
+            oauth = self.get_config("oauth") or {}
+            if oauth.get("access_token") != stale_access_token:
+                _LOGGER.debug("OAuth token already refreshed by a concurrent call, skipping")
+                return
+            if self._shutting_down:
+                raise CommunicationError("Integration is unloading")
+            refresh_token = oauth.get("refresh_token")
+            if refresh_token is None:
+                raise CommunicationError("No refresh token available")
+            if refresh_token == self._oauth_rejected_refresh_token:
+                raise ConfigEntryAuthFailed("Stellantis already rejected this refresh token (invalid_grant)")
+            try:
+                await self._refresh_oauth_token_request()
+            except ConfigEntryAuthFailed:
+                self._oauth_rejected_refresh_token = refresh_token
+                raise
+
+    @rate_limit(6, 1800) # 6 per 30 min
+    async def _refresh_oauth_token_request(self) -> None:
+        # save_config() below rotates this out of the masked set before it
+        # appears in the exchange log's request URL - register it separately.
+        self.logger_filter.add_custom_value((self.get_config("oauth") or {}).get("refresh_token"))
+        url = self.apply_query_params(OAUTH_TOKEN_URL, OAUTH_REFRESH_TOKEN_QUERY_PARAMS)
+        headers = self.apply_dict_params(OAUTH_TOKEN_HEADERS)
+        token_request = await self.make_http_request(url, 'POST', headers)
+        new_config = {
+            "access_token": token_request["access_token"],
+            "refresh_token": token_request["refresh_token"],
+            "expires_in": (get_datetime() + timedelta(seconds=int(token_request["expires_in"]))).isoformat()
+        }
+        # Persist first (save_config refreshes the log filter's masked values),
+        # then log the raw response - so the freshly issued tokens are masked in
+        # the line below instead of being registered by hand every rotation.
+        self.save_config({"oauth": new_config})
+        if self._entry is not None:
+            self.update_stored_config("oauth", new_config)
+        else:
+            # Config flow: no entry to store them in or to mask them yet.
+            self.logger_filter.add_custom_value(new_config["access_token"])
+            self.logger_filter.add_custom_value(new_config["refresh_token"])
+        if "id_token" in token_request:
+            self.logger_filter.add_custom_value(token_request["id_token"])
+        _log_http_exchange(url, headers, token_request)
 
 class StellantisOauth(StellantisBase):
     def get_oauth_url(self):
@@ -418,8 +469,6 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
         # paho still reports is_connected() while on_disconnect runs
         self._mqtt_connected = False
         self._mqtt_lock = asyncio.Lock()
-        # Refresh token rejected with invalid_grant; queued callers fail fast.
-        self._oauth_rejected_refresh_token = None
 
         self._oauth_token_scheduled = None
         self._mqtt_token_scheduled = None
@@ -562,48 +611,6 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
         _LOGGER.debug("Next oauth token refresh scheduled for %s", next_run)
         next_job = HassJob(self.scheduled_oauth_token_refresh, f"{DOMAIN} refresh oauth token: {next_run}", cancel_on_shutdown=True)
         self._oauth_token_scheduled = async_track_point_in_time(self._hass, next_job, next_run)
-
-    @log_call
-    async def refresh_oauth_token_request(self, stale_access_token: str | None = None) -> None:
-        """Refresh the OAuth tokens unless stale_access_token (default: the current one) was already replaced."""
-        stale_access_token = stale_access_token or (self.get_config("oauth") or {}).get("access_token")
-        async with self._oauth_refresh_lock:
-            oauth = self.get_config("oauth") or {}
-            if oauth.get("access_token") != stale_access_token:
-                _LOGGER.debug("OAuth token already refreshed by a concurrent call, skipping")
-                return
-            if self._shutting_down:
-                raise CommunicationError("Integration is unloading")
-            refresh_token = oauth.get("refresh_token")
-            if refresh_token is not None and refresh_token == self._oauth_rejected_refresh_token:
-                raise ConfigEntryAuthFailed("Stellantis already rejected this refresh token (invalid_grant)")
-            try:
-                await self._refresh_oauth_token_request()
-            except ConfigEntryAuthFailed:
-                self._oauth_rejected_refresh_token = refresh_token
-                raise
-
-    @rate_limit(6, 1800) # 6 per 30 min
-    async def _refresh_oauth_token_request(self) -> None:
-        # save_config() below rotates this out of the masked set before it
-        # appears in the exchange log's request URL - register it separately.
-        self.logger_filter.add_custom_value((self.get_config("oauth") or {}).get("refresh_token"))
-        url = self.apply_query_params(OAUTH_TOKEN_URL, OAUTH_REFRESH_TOKEN_QUERY_PARAMS)
-        headers = self.apply_dict_params(OAUTH_TOKEN_HEADERS)
-        token_request = await self.make_http_request(url, 'POST', headers)
-        new_config = {
-            "access_token": token_request["access_token"],
-            "refresh_token": token_request["refresh_token"],
-            "expires_in": (get_datetime() + timedelta(seconds=int(token_request["expires_in"]))).isoformat()
-        }
-        # Persist first (save_config refreshes the log filter's masked values),
-        # then log the raw response - so the freshly issued tokens are masked in
-        # the line below instead of being registered by hand every rotation.
-        self.save_config({"oauth": new_config})
-        self.update_stored_config("oauth", new_config)
-        if "id_token" in token_request:
-            self.logger_filter.add_custom_value(token_request["id_token"])
-        _log_http_exchange(url, headers, token_request)
 
     @log_call
     async def get_user_vehicles(self, force=False):
