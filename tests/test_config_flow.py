@@ -1,4 +1,5 @@
 """Config flow of every client: new entries, reauthentication and reconfiguration."""
+import json
 from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
@@ -97,6 +98,71 @@ async def test_psa_reauth_asks_for_a_new_login(hass):
     assert result["step_id"] == "reauth_confirm"
     result = await _configure(hass, result, {})
     assert result["step_id"] == "oauth_mode"
+
+
+class _PsaResponse:
+    def __init__(self, status, body):
+        self.status, self._body = status, body
+    async def text(self): return json.dumps(self._body)
+    async def json(self): return self._body
+    async def __aenter__(self): return self
+    async def __aexit__(self, *exc): return False
+
+
+class _PsaCloud:
+    """Fake aiohttp session: the first access token is rejected with a 401, the refreshed one is accepted."""
+    closed = False
+
+    def __init__(self):
+        self.refreshed_with = []
+
+    def request(self, method, url, headers=None, **kwargs):
+        if "grant_type=refresh_token" in url:
+            self.refreshed_with.append(url.split("refresh_token=")[-1])
+            return _PsaResponse(200, {"access_token": "at-2", "refresh_token": "rt-2", "expires_in": 3600})
+        if url.endswith("/access_token"):
+            return _PsaResponse(200, {"access_token": "at-1", "refresh_token": "rt-1", "expires_in": 3600})
+        if headers["Authorization"] != "Bearer at-2":
+            return _PsaResponse(401, {})
+        if "car-associations" in url:
+            return _PsaResponse(200, [{"customer": "AP-1"}])
+        if "remoteaccess/token" in url:
+            return _PsaResponse(200, {"access_token": "mqtt-at", "refresh_token": "mqtt-rt", "expires_in": 3600})
+        return _PsaResponse(200, {})
+
+    async def close(self):
+        pass
+
+
+async def test_psa_reauth_with_remote_commands_survives_a_401(hass):
+    """A 401 right after the login refreshes the token once, and the entry gets the refreshed tokens (#728)."""
+    entry = MockConfigEntry(domain=DOMAIN, version=INTEGRATION_VERSION, unique_id="AP-1_MyPeugeot_IT", data={
+        "mobile_app": "MyPeugeot", "country_code": "IT", "customer_id": "AP-1", "remote_commands": True,
+        "oauth": {"access_token": "a", "refresh_token": "r", "expires_in": (dt_util.utcnow() + timedelta(hours=1)).isoformat()}})
+    entry.add_to_hass(hass)
+    cloud = _PsaCloud()
+
+    def start_session(self):
+        self._session = cloud
+
+    with patch(f"{PSA_OAUTH}.start_session", start_session), \
+         patch(f"{PSA_OAUTH}.get_oauth_code", AsyncMock(return_value={"code": "abc"})), \
+         patch(f"{PSA_OAUTH}.new_otp"), \
+         patch(f"{PSA_OAUTH}.get_otp_code", AsyncMock(return_value="123456")):
+        result = await entry.start_reauth_flow(hass)
+        result = await _configure(hass, result, {})
+        result = await _configure(hass, result, {"oauth_manual_mode": False})
+        result = await _configure(hass, result, {"email": "user@example.com", "password": "secret"})
+        result = await _configure(hass, result, {"remote_commands": True})
+        assert (result["step_id"], result["errors"]) == ("otp", None)
+        result = await _configure(hass, result, {"sms_code": "111111", "pin_code": "1234"})
+        assert result["step_id"] == "options"
+        result = await _configure(hass, result, OPTIONS)
+    assert (result["type"], result["reason"]) == ("abort", "reauth_successful")
+    assert cloud.refreshed_with == ["rt-1"]
+    # The refresh token is single-use: the entry must not keep the one from the login.
+    assert (entry.data["oauth"]["access_token"], entry.data["oauth"]["refresh_token"]) == ("at-2", "rt-2")
+    assert (entry.data["mqtt"]["access_token"], entry.data["remote_commands"]) == ("mqtt-at", True)
 
 
 async def test_psa_reconfigure_offers_its_menu(hass):
