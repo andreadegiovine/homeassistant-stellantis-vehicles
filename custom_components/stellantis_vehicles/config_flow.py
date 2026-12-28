@@ -59,6 +59,7 @@ from .client.leapmotor.const import (
 )
 
 from .client.psa.const import (
+    DATA_LOGIN_STATES,
     MOBILE_APPS,
     MQTT_REFRESH_TOKEN_TTL,
     OAUTH_CODE_URL
@@ -200,12 +201,15 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
         return result
 
 
-    async def get_login_outage_message(self):
+    async def get_login_outage_message(self, check):
         try:
-            await self.stellantis.check_login_service()
+            await check()
         except LoginServiceUnavailable as e:
             return self.get_error_message("login_unavailable", e)
         except CommunicationError as e:
+            login_state = self.hass.data.get(DATA_LOGIN_STATES, {}).get(self.context.get("entry_id"))
+            if login_state and login_state.is_down:
+                return self.get_error_message("login_unavailable", login_state.outage)
             # One failed connection says little: let the next request decide.
             _LOGGER.debug("Login service check failed: %s", e)
         return None
@@ -391,7 +395,7 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
         self.stellantis.set_mobile_app(self.data[FIELD_MOBILE_APP], self.data[FIELD_COUNTRY_CODE])
 
         try:
-            message = await self.get_login_outage_message()
+            message = await self.get_login_outage_message(self.stellantis.check_login_service)
         finally:
             await self.stellantis.close_session()
         if message:
@@ -596,9 +600,11 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
         self.data = dict(self.stellantis._entry.data)
 
         if user_input[FIELD_RECONFIGURE] == FIELD_REMOTE_COMMANDS:
-            message = await self.get_login_outage_message()
+            message = await self.get_login_outage_message(self.stellantis.resume_token_requests)
             if message:
                 return self.async_abort(reason=message)
+            # The check may have refreshed the tokens.
+            self.data = dict(self.stellantis._entry.data)
             self.stellantis.disable_remote_commands()
             return await self.async_step_otp()
         elif user_input[FIELD_RECONFIGURE] == "oauth":

@@ -158,12 +158,17 @@ async def test_psa_reconfigure_stops_during_an_outage(hass, psa):
     assert "HTTP 503" in result["reason"]
 
 
-async def test_psa_reconfigure_keeps_remote_commands_during_an_outage(hass, psa):
+def _loaded_psa_entry(hass):
     entry = _psa_entry(hass)
     hass.config_entries.async_update_entry(entry, data={**entry.data, "remote_commands": True})
     entry.runtime_data = StellantisVehicles(hass)
     entry.runtime_data.save_config(dict(entry.data))
     entry.runtime_data.set_entry(entry)
+    return entry
+
+
+async def test_psa_reconfigure_keeps_remote_commands_during_an_outage(hass, psa):
+    entry = _loaded_psa_entry(hass)
     psa.login = 503
     result = await entry.start_reconfigure_flow(hass)
     result = await _configure(hass, result, {"reconfigure": "remote_commands"})
@@ -171,6 +176,37 @@ async def test_psa_reconfigure_keeps_remote_commands_during_an_outage(hass, psa)
     assert "signing in again will not help" in result["reason"]
     assert entry.data["remote_commands"] is True
     assert psa.token_requests == 0
+
+
+async def test_psa_reconfigure_resumes_token_requests_when_the_login_service_is_back(hass, psa):
+    entry = _loaded_psa_entry(hass)
+    client = entry.runtime_data
+    psa.login = 503
+    await client.scheduled_oauth_token_refresh()
+    psa.login = 200
+    result = await entry.start_reconfigure_flow(hass)
+    with patch.object(client, "get_user_info", AsyncMock(return_value=[{"customer": "AP-1"}])), patch.object(client, "get_otp_sms", AsyncMock()):
+        result = await _configure(hass, result, {"reconfigure": "remote_commands"})
+    assert result["step_id"] == "otp"
+    assert psa.token_requests == 2
+    # The flow ends by saving its copy of the entry data.
+    flow = hass.config_entries.flow._progress[result["flow_id"]]
+    assert flow.data["oauth"]["access_token"] == entry.data["oauth"]["access_token"] == "a1"
+    client.reset_scheduled_tokens()
+
+
+async def test_psa_reauth_reports_an_outage_of_closed_connections(hass, psa):
+    entry = _loaded_psa_entry(hass)
+    psa.login = aiohttp.ServerDisconnectedError()
+    for _ in range(3):
+        await entry.runtime_data.scheduled_oauth_token_refresh()
+    entry.runtime_data.reset_scheduled_tokens()
+    result = await entry.start_reauth_flow(hass)
+    result = await _configure(hass, result, {})
+    result = await _configure(hass, result, {"oauth_manual_mode": True})
+    assert result["step_id"] == "oauth_mode"
+    assert "3 connection failures in a row" in result["errors"]["oauth_manual_mode"]
+    assert psa.token_requests == 3
 
 
 async def test_psa_sign_in_goes_on_after_one_closed_connection(hass, psa):

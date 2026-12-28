@@ -28,6 +28,10 @@ class LoginState:
     # Until when those rejections hold back the refresh a 401 triggers.
     refresh_paused_until: datetime | None = None
 
+    @property
+    def is_down(self) -> bool:
+        return self.outage is not None
+
     def token_rejected(self, token: str, url: str, now: datetime, retried: bool) -> None:
         """The API answered 401; retried: also after the refresh this request triggered."""
         self.unauthorized_token = token

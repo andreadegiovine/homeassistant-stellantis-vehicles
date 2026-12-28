@@ -2,6 +2,7 @@
 import asyncio
 import logging
 from datetime import timedelta
+from unittest.mock import AsyncMock
 
 import aiohttp
 import pytest
@@ -335,6 +336,19 @@ async def test_the_mqtt_refresh_does_not_warn_during_an_outage(hass, freezer, ac
     await sv.scheduled_mqtt_token_refresh()
     assert sv._mqtt_token_retry == 1
     assert [level for level, _ in _our_logs(caplog)] == ["WARNING"]
+
+
+async def test_the_mqtt_refresh_spends_no_otp_during_an_outage(hass, freezer, account, monkeypatch):
+    sv, server = account
+    expired = dt_util.utcnow().isoformat()
+    sv.save_config({"customer_id": "AP-1", "mqtt": {"access_token": "m0", "refresh_token": "mr0", "expires_in": expired, "refresh_token_expires_at": expired}, "remote_commands": True})
+    get_otp_code = AsyncMock(return_value="otp")
+    monkeypatch.setattr(sv, "get_otp_code", get_otp_code)
+    freezer.tick(timedelta(seconds=1))
+    await _go_down(sv, server)
+    await sv.scheduled_mqtt_token_refresh()
+    get_otp_code.assert_not_awaited()
+    assert sv._mqtt_token_scheduled is not None
 
 
 async def test_removing_the_entry_drops_its_login_state(hass, account):
