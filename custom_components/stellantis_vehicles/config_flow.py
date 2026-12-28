@@ -201,15 +201,22 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
         return result
 
 
+    def get_known_outage_message(self):
+        login_state = self.hass.data.get(DATA_LOGIN_STATES, {}).get(self.context.get("entry_id"))
+        if login_state and login_state.is_down:
+            return self.get_error_message("login_unavailable", login_state.outage)
+        return None
+
+
     async def get_login_outage_message(self, check):
         try:
             await check()
         except LoginServiceUnavailable as e:
             return self.get_error_message("login_unavailable", e)
         except CommunicationError as e:
-            login_state = self.hass.data.get(DATA_LOGIN_STATES, {}).get(self.context.get("entry_id"))
-            if login_state and login_state.is_down:
-                return self.get_error_message("login_unavailable", login_state.outage)
+            message = self.get_known_outage_message()
+            if message:
+                return message
             # One failed connection says little: let the next request decide.
             _LOGGER.debug("Login service check failed: %s", e)
         return None
@@ -596,7 +603,7 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
         if self.stellantis is None:
             # Setup failed and is being retried (e.g. a Stellantis backend
             # outage), so there is nothing to reconfigure yet.
-            return self.async_abort(reason=self.get_error_message("not_loaded"))
+            return self.async_abort(reason=self.get_known_outage_message() or self.get_error_message("not_loaded"))
         self.data = dict(self.stellantis._entry.data)
 
         if user_input[FIELD_RECONFIGURE] == FIELD_REMOTE_COMMANDS:

@@ -53,7 +53,7 @@ class Stellantis:
             if self.accept_new:
                 self.accepted = {f"a{self.issued}"}
             return _Resp(200, {"access_token": f"a{self.issued}", "refresh_token": f"r{self.issued}", "expires_in": 3600})
-        if url not in self.rejected_urls and headers["Authorization"].removeprefix("Bearer ") in self.accepted:
+        if url not in self.rejected_urls and (headers or {}).get("Authorization", "").removeprefix("Bearer ") in self.accepted:
             return _Resp(200, {"ok": True})
         return _Resp(401, {})
 

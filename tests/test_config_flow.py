@@ -178,6 +178,19 @@ async def test_psa_reconfigure_keeps_remote_commands_during_an_outage(hass, psa)
     assert psa.token_requests == 0
 
 
+async def test_psa_reconfigure_reports_an_outage_while_the_setup_is_retried(hass, psa):
+    entry = _loaded_psa_entry(hass)
+    client = entry.runtime_data
+    psa.login = 503
+    await client.scheduled_oauth_token_refresh()
+    await client.async_shutdown()
+    del entry.runtime_data
+    result = await entry.start_reconfigure_flow(hass)
+    result = await _configure(hass, result, {"reconfigure": "oauth"})
+    assert result["type"] == "abort"
+    assert "HTTP 503" in result["reason"]
+
+
 async def test_psa_reconfigure_resumes_token_requests_when_the_login_service_is_back(hass, psa):
     entry = _loaded_psa_entry(hass)
     client = entry.runtime_data

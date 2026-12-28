@@ -351,6 +351,35 @@ async def test_the_mqtt_refresh_spends_no_otp_during_an_outage(hass, freezer, ac
     assert sv._mqtt_token_scheduled is not None
 
 
+async def test_the_mqtt_refresh_spends_no_otp_while_new_tokens_are_rejected(hass, freezer, account, monkeypatch):
+    sv, server = account
+    expired = dt_util.utcnow().isoformat()
+    sv.save_config({"customer_id": "AP-1", "mqtt": {"access_token": "m0", "refresh_token": "mr0", "expires_in": expired, "refresh_token_expires_at": expired}, "remote_commands": True})
+    get_otp_code = AsyncMock(return_value="otp")
+    monkeypatch.setattr(sv, "get_otp_code", get_otp_code)
+    freezer.tick(timedelta(seconds=1))
+    server.accepted, server.accept_new = set(), False
+    with pytest.raises(CommunicationError):
+        await _poll(sv)
+    await sv.scheduled_mqtt_token_refresh()
+    get_otp_code.assert_not_awaited()
+
+    # The delay has passed: the request may refresh the token again.
+    server.accept_new = True
+    sv.reset_scheduled_mqtt_token()
+    freezer.tick(timedelta(minutes=2))
+    await sv.refresh_mqtt_token_request()
+    get_otp_code.assert_awaited_once()
+    assert server.token_requests == 2
+
+
+async def test_a_401_from_abrp_leaves_the_stellantis_token_alone(hass, account):
+    sv, server = account
+    await sv.send_abrp_data({"tlm": "{}", "token": "abrp"})
+    assert server.token_requests == 0
+    assert sv._login_state.refresh_paused_until is None
+
+
 async def test_removing_the_entry_drops_its_login_state(hass, account):
     sv, _ = account
     await sv.async_shutdown()
