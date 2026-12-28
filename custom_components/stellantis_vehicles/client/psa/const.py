@@ -168,8 +168,8 @@ LOGIN_HEALTH_CHECK_INTERVAL = 300
 # Longest interval, when token requests keep failing although the health check succeeds.
 LOGIN_HEALTH_CHECK_MAX_INTERVAL = 1800
 
-# hass.data key of the outages by entry id: every setup retry builds a new client.
-DATA_LOGIN_OUTAGES = "stellantis_vehicles_login_outages"
+# hass.data key of the login state by entry id.
+DATA_LOGIN_STATES = "stellantis_vehicles_login_states"
 
 # Timeouts or closed connections in a row before the login service counts as down.
 LOGIN_CONNECTION_FAILURES_LIMIT = 3

@@ -8,10 +8,11 @@ import pytest
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
+from custom_components.stellantis_vehicles import async_remove_entry
 from custom_components.stellantis_vehicles.const import DOMAIN
 from custom_components.stellantis_vehicles.exceptions import CommunicationError
 from custom_components.stellantis_vehicles.client.psa.client import StellantisVehicles
-from custom_components.stellantis_vehicles.client.psa.const import CAR_API_HEADERS
+from custom_components.stellantis_vehicles.client.psa.const import CAR_API_HEADERS, DATA_LOGIN_STATES
 
 from .psa_fakes import Stellantis
 
@@ -271,18 +272,86 @@ async def test_a_token_issued_on_recovery_and_rejected_is_not_replaced_at_once(h
     assert refreshed_at == [1, 3, 8]
 
 
+async def _setup_retry(hass, sv, server):
+    """Home Assistant builds a new client for every setup retry."""
+    entry = sv._entry
+    await sv.async_shutdown()
+    sv = StellantisVehicles(hass)
+    sv.save_config(dict(entry.data))
+    sv.set_entry(entry)
+    sv.start_session = lambda: setattr(sv, "_session", server)
+    await sv.scheduled_oauth_token_refresh()
+    return sv
+
+
+async def _requests_during_setup_retries(hass, freezer, sv, server, minutes):
+    """Retry the setup every minute; the minutes at which a token was requested."""
+    requested_at = []
+    for minute in range(minutes):
+        before = server.token_requests
+        sv = await _setup_retry(hass, sv, server)
+        with pytest.raises(CommunicationError):
+            await _poll(sv)
+        if server.token_requests > before:
+            requested_at.append(minute)
+        # No timers: a client whose setup failed is shut down until the next retry.
+        await sv.async_shutdown()
+        freezer.tick(timedelta(minutes=1))
+    return requested_at
+
+
+async def test_setup_retries_keep_the_increasing_delay(hass, freezer, account):
+    sv, server = account
+    server.accepted, server.accept_new = set(), False
+    assert await _requests_during_setup_retries(hass, freezer, sv, server, 20) == [0, 1, 3, 8, 18]
+
+
+async def test_setup_retries_keep_the_health_check_interval(hass, freezer, account, caplog):
+    sv, server = account
+    caplog.set_level("INFO")
+    server.health = 200
+    await _go_down(sv, server)
+    assert await _requests_during_setup_retries(hass, freezer, sv, server, 40) == [5, 15, 35]
+    assert [level for level, _ in _our_logs(caplog)] == ["WARNING"]
+
+
+async def test_a_url_with_a_timestamp_ends_the_increasing_delay(hass, freezer, account):
+    sv, server = account
+    server.accepted, server.accept_new = set(), False
+    with pytest.raises(CommunicationError):
+        await _poll(sv, f"{API_URL}?timestamps=1")
+    server.accepted, server.accept_new = {"a1"}, True
+    assert await _poll(sv, f"{API_URL}?timestamps=2") == {"ok": True}
+
+    server.accepted = set()
+    assert await _poll(sv, f"{API_URL}?timestamps=3") == {"ok": True}
+
+
+async def test_the_mqtt_refresh_does_not_warn_during_an_outage(hass, freezer, account, caplog):
+    sv, server = account
+    mqtt = {"access_token": "m0", "refresh_token": "mr0", "expires_in": dt_util.utcnow().isoformat(), "refresh_token_expires_at": (dt_util.utcnow() + timedelta(days=1)).isoformat()}
+    sv.save_config({"customer_id": "AP-1", "mqtt": mqtt, "remote_commands": True})
+    await _go_down(sv, server)
+    await sv.scheduled_mqtt_token_refresh()
+    assert sv._mqtt_token_retry == 1
+    assert [level for level, _ in _our_logs(caplog)] == ["WARNING"]
+
+
+async def test_removing_the_entry_drops_its_login_state(hass, account):
+    sv, _ = account
+    await sv.async_shutdown()
+    # With another entry left, the removal keeps the frontend card.
+    MockConfigEntry(domain=DOMAIN).add_to_hass(hass)
+    await async_remove_entry(hass, sv._entry)
+    assert hass.data[DATA_LOGIN_STATES] == {}
+
+
 async def test_a_reloaded_entry_remembers_the_outage(hass, freezer, account, caplog):
     """Home Assistant builds a new client for every setup retry."""
     sv, server = account
     await _go_down(sv, server)
     for _ in range(5):
-        entry = sv._entry
-        await sv.async_shutdown()
-        sv = StellantisVehicles(hass)
-        sv.save_config(dict(entry.data))
-        sv.set_entry(entry)
-        sv.start_session = lambda sv=sv: setattr(sv, "_session", server)
-        await sv.scheduled_oauth_token_refresh()
+        sv = await _setup_retry(hass, sv, server)
         with pytest.raises(CommunicationError):
             await _poll(sv)
     assert server.token_requests == 1

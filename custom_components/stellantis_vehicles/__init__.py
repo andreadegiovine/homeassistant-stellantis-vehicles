@@ -26,6 +26,7 @@ from .const import (
 )
 
 from .client.psa.const import (
+    DATA_LOGIN_STATES,
     OTP_FILENAME
 )
 
@@ -180,6 +181,8 @@ async def async_remove_config_entry_device(
 
 
 async def async_remove_entry(hass: HomeAssistant, config: ConfigEntry) -> None:
+    hass.data.get(DATA_LOGIN_STATES, {}).pop(config.entry_id, None)
+
     # The devices are still registered at this point.
     vins: set[str] = set()
     for device in dr.async_entries_for_config_entry(dr.async_get(hass), config.entry_id):
