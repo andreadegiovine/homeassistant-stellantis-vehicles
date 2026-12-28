@@ -1,7 +1,9 @@
 """Config flow of every client: new entries, reauthentication and reconfiguration."""
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import aiohttp
 import pytest
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -11,6 +13,7 @@ from custom_components.stellantis_vehicles.const import DOMAIN, INTEGRATION_VERS
 from . import uconnect_fakes as uc
 from .leapmotor_fakes import FakeCloud as LeapmotorCloud, make_certificate
 from . import ssdp_fakes as sd
+from .psa_fakes import Stellantis
 
 PSA_OAUTH = "custom_components.stellantis_vehicles.config_flow.StellantisOauth"
 
@@ -22,6 +25,17 @@ def no_setup(hass):
     with patch("custom_components.stellantis_vehicles.async_setup_entry", AsyncMock(return_value=True)), \
          patch("custom_components.stellantis_vehicles.async_unload_entry", AsyncMock(return_value=True)):
         yield
+
+
+@pytest.fixture(autouse=True)
+def psa(hass):
+    server = Stellantis()
+
+    def start_session(self):
+        self._session = server
+
+    with patch(f"{PSA_OAUTH}.start_session", start_session):
+        yield server
 
 
 @pytest.fixture
@@ -105,6 +119,50 @@ async def test_psa_reconfigure_offers_its_menu(hass):
     result = await entry.start_reconfigure_flow(hass)
     assert result["step_id"] == "reconfigure"
     assert "reconfigure" in result["data_schema"].schema
+
+
+def _psa_entry(hass):
+    entry = MockConfigEntry(domain=DOMAIN, version=INTEGRATION_VERSION, unique_id="AP-1_MyCitroen_NL", data={
+        "mobile_app": "MyCitroen", "country_code": "NL", "customer_id": "AP-1", "remote_commands": False,
+        "oauth": {"access_token": "a0", "refresh_token": "r0", "expires_in": dt_util.utcnow().isoformat()}, **OPTIONS})
+    entry.add_to_hass(hass)
+    return entry
+
+
+@pytest.mark.parametrize("manual", [False, True])
+async def test_psa_reauth_reports_an_outage_instead_of_asking_to_sign_in(hass, psa, manual):
+    result = await _psa_entry(hass).start_reauth_flow(hass)
+    result = await _configure(hass, result, {})
+    psa.login = 503
+    result = await _configure(hass, result, {"oauth_manual_mode": manual})
+    assert result["step_id"] == "oauth_mode"
+    assert "signing in again will not help" in result["errors"]["oauth_manual_mode"]
+    assert "HTTP 503" in result["errors"]["oauth_manual_mode"]
+    assert psa.token_requests == 0
+
+    # Back up: the same form goes on to the sign-in.
+    psa.login = 200
+    result = await _configure(hass, result, {"oauth_manual_mode": manual})
+    assert result["step_id"] == ("oauth_manual" if manual else "oauth_remote")
+
+
+async def test_psa_reconfigure_stops_during_an_outage(hass, psa):
+    entry = _psa_entry(hass)
+    entry.runtime_data = SimpleNamespace(_entry=entry)
+    psa.login = 503
+    result = await entry.start_reconfigure_flow(hass)
+    result = await _configure(hass, result, {"reconfigure": "oauth"})
+    result = await _configure(hass, result, {"oauth_manual_mode": False})
+    assert result["type"] == "abort"
+    assert "HTTP 503" in result["reason"]
+
+
+async def test_psa_sign_in_goes_on_after_one_closed_connection(hass, psa):
+    result = await _psa_entry(hass).start_reauth_flow(hass)
+    result = await _configure(hass, result, {})
+    psa.login = aiohttp.ServerDisconnectedError()
+    result = await _configure(hass, result, {"oauth_manual_mode": False})
+    assert result["step_id"] == "oauth_remote"
 
 
 # -- Uconnect -------------------------------------------------------------------

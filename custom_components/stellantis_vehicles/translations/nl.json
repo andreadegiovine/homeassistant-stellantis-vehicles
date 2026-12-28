@@ -59,6 +59,7 @@
       }
     },
     "error": {
+      "login_unavailable": "De inlogdienst van Stellantis is niet beschikbaar, dus opnieuw inloggen helpt niet. Probeer het later opnieuw",
       "get_oauth_code": "Foutmelding bij het verkrijgen van een OAuth-code",
       "get_access_token": "Foutmelding bij het verkrijgen van een access token",
       "get_user_info": "Foutmelding bij het verkrijgen van gebruikersinformatie",

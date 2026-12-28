@@ -13,6 +13,7 @@ from homeassistant.const import (
 )
 
 from .utils import extract_oauth_code, get_datetime, log_call
+from .exceptions import CommunicationError, LoginServiceUnavailable
 from .client.psa.client import StellantisOauth
 from .client.leapmotor.client import LeapmotorVehicles
 from .client.leapmotor.api import LeapmotorAuthError, LeapmotorCertificateError
@@ -377,6 +378,20 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
         await self.init_translations()
         self.stellantis = StellantisOauth(self.hass)
         self.stellantis.set_mobile_app(self.data[FIELD_MOBILE_APP], self.data[FIELD_COUNTRY_CODE])
+
+        try:
+            await self.stellantis.check_login_service()
+        except LoginServiceUnavailable as e:
+            message = self.get_error_message("login_unavailable", e)
+            if self.source == SOURCE_RECONFIGURE:
+                return self.async_abort(reason=message)
+            self.errors[FIELD_OAUTH_MANUAL_MODE] = message
+            return await self.async_step_oauth_mode()
+        except CommunicationError as e:
+            # One failed connection says little: let the sign-in itself decide.
+            _LOGGER.debug("Login service check failed: %s", e)
+        finally:
+            await self.stellantis.close_session()
 
         if user_input[FIELD_OAUTH_MANUAL_MODE]:
             return await self.async_step_oauth_manual()

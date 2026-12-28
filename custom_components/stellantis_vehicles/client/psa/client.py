@@ -27,7 +27,7 @@ from ...interfaces import VehiclesClient
 from ...client_base import BaseVehiclesClient
 from .otp.otp import Otp, save_otp, load_otp, ConfigException
 from ...utils import ( format_utc_z, get_datetime, rate_limit, SENSITIVE_DATA_FILTER, log_call, resolve_mqtt_resp_data_error )
-from ...exceptions import ( CommunicationError, RateLimitException )
+from ...exceptions import ( CommunicationError, LoginServiceUnavailable, RateLimitException )
 from .mqtt_event import parse_mqtt_event
 
 from ...const import (
@@ -43,8 +43,10 @@ from ...const import (
 from .const import (
     MOBILE_APPS,
     OAUTH_AUTHORIZE_URL,
+    OAUTH_PATH,
     OAUTH_TOKEN_URL,
     OAUTH_CODE_URL,
+    OAUTH_HEALTH_URL,
     OAUTH_AUTHORIZE_QUERY_PARAMS,
     OAUTH_GET_TOKEN_QUERY_PARAMS,
     OAUTH_REFRESH_TOKEN_QUERY_PARAMS,
@@ -71,7 +73,11 @@ from .const import (
     MQTT_REFRESH_TOKEN_TTL,
     OTP_FILENAME,
     MQTT_TOKEN_RETRY_BACKOFF,
-    OAUTH_TOKEN_RETRY_BACKOFF
+    OAUTH_TOKEN_RETRY_BACKOFF,
+    LOGIN_HEALTH_CHECK_INTERVAL,
+    LOGIN_HEALTH_CHECK_MAX_INTERVAL,
+    DATA_LOGIN_OUTAGES,
+    LOGIN_CONNECTION_FAILURES_LIMIT
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -155,6 +161,17 @@ class StellantisBase(BaseVehiclesClient):
         # with the same refresh token; Stellantis rotates it on use, so the
         # second one got invalid_grant and started a needless reauth.
         self._oauth_refresh_lock = asyncio.Lock()
+        # Access token the API answered with a 401, until it accepts it again.
+        self._oauth_unauthorized_token = None
+        self._login_connection_failures = 0
+        # Access token issued by a refresh and not accepted by the API yet.
+        self._oauth_unproven_token = None
+        # Newly issued tokens the API rejected in a row, at which URL, and until
+        # when that holds back the refresh a 401 triggers.
+        self._oauth_rejected_new_token = None
+        self._oauth_rejected_url = None
+        self._oauth_rejected_new_tokens = 0
+        self._oauth_refresh_paused_until: datetime | None = None
 
     def set_mobile_app(self, mobile_app, country_code):
         if mobile_app in MOBILE_APPS:
@@ -210,9 +227,15 @@ class StellantisBase(BaseVehiclesClient):
     async def make_http_request(self, url, method='GET', headers=None, params=None, json_data=None, data=None, timeout=60, _retried=False):
         """Perform an HTTP request and return the decoded JSON response."""
         self.start_session()
+        login_request = f"{OAUTH_PATH}/" in url
+        access_token = (headers or {}).get("Authorization", "").removeprefix("Bearer ")
         try:
             _timeout = aiohttp.ClientTimeout(total=timeout)
             async with self._session.request(method, url, params=params, json=json_data, data=data, headers=headers, timeout=_timeout) as resp:
+                if login_request:
+                    self._login_connection_failures = 0
+                    if resp.status >= 500:
+                        raise LoginServiceUnavailable(f"Stellantis login service unavailable (HTTP {resp.status})")
                 result = {}
                 if method != "DELETE" and (await resp.text()):
                     result = await resp.json()
@@ -250,15 +273,22 @@ class StellantisBase(BaseVehiclesClient):
                         # Token expiration
                         raise ConfigEntryAuthFailed(error or "Stellantis rejected the request (invalid_grant)")
                     if str(resp.status) == "401":
+                        if not login_request:
+                            self._oauth_unauthorized_token = access_token
                         # The OAuth access token was rejected. This is usually a
                         # short-lived blip right after a token rotation, so
                         # refresh the token once and retry the same request
                         # before surfacing an error.
-                        if not _retried and OAUTH_TOKEN_URL not in url:
+                        if _retried or (access_token and access_token == self._oauth_unproven_token):
+                            self._pause_refresh_on_401(access_token, url)
+                        if not _retried and not login_request:
+                            if self._oauth_refresh_paused_until and get_datetime() < self._oauth_refresh_paused_until:
+                                raise CommunicationError(f"Stellantis rejects newly issued access tokens (HTTP 401), next refresh after {self._oauth_refresh_paused_until}")
                             _LOGGER.debug("401 received, refreshing the OAuth token and retrying once")
-                            rejected_token = (headers or {}).get("Authorization", "").removeprefix("Bearer ")
                             try:
-                                await self.refresh_oauth_token_request(rejected_token)
+                                await self.refresh_oauth_token_request(access_token)
+                            except LoginServiceUnavailable:
+                                raise
                             except (CommunicationError, RateLimitException) as refresh_err:
                                 # ConfigEntryAuthFailed (dead refresh token) is left
                                 # to propagate so Home Assistant starts reauth.
@@ -275,16 +305,26 @@ class StellantisBase(BaseVehiclesClient):
                     # Any other non-2xx response we don't have a specific case for
                     raise CommunicationError(error or f"Unexpected HTTP status {resp.status}")
 
+                if access_token and access_token == (self.get_config("oauth") or {}).get("access_token"):
+                    self._oauth_unauthorized_token = None
+                    self._oauth_unproven_token = None
+                    # Only the request that was rejected: another vehicle may work all along.
+                    if url == self._oauth_rejected_url:
+                        self._oauth_rejected_url = None
+                        self._oauth_rejected_new_tokens = 0
+                        self._oauth_refresh_paused_until = None
                 return result
         except asyncio.TimeoutError as e:
             await self.close_session()
             _LOGGER.warning("Request to %s timed out: %s", url, e)
             # Connection error
+            self._login_connection_failed(login_request)
             raise CommunicationError("Request timeout") from e
         except aiohttp.client_exceptions.ClientError as e:
             await self.close_session()
             _LOGGER.warning("Request to %s failed: %s", url, e)
             # Connection error
+            self._login_connection_failed(login_request)
             raise CommunicationError(e) from e
         except (ConfigEntryAuthFailed, CommunicationError):
             await self.close_session()
@@ -294,7 +334,40 @@ class StellantisBase(BaseVehiclesClient):
             _LOGGER.exception("Unexpected error during request to %s", url)
             raise
 
+    def _pause_refresh_on_401(self, new_token: str, url: str) -> None:
+        if new_token == self._oauth_rejected_new_token:
+            # Already counted for another request sent at the same time.
+            return
+        self._oauth_rejected_new_token = new_token
+        self._oauth_rejected_url = url
+        idx = min(self._oauth_rejected_new_tokens, len(OAUTH_TOKEN_RETRY_BACKOFF) - 1)
+        self._oauth_rejected_new_tokens += 1
+        self._oauth_refresh_paused_until = get_datetime() + timedelta(seconds=OAUTH_TOKEN_RETRY_BACKOFF[idx])
+
+    def _login_connection_failed(self, login_request: bool) -> None:
+        """Raise LoginServiceUnavailable once the login service failed to answer several times in a row."""
+        if not login_request:
+            return
+        self._login_connection_failures += 1
+        if self._login_connection_failures >= LOGIN_CONNECTION_FAILURES_LIMIT:
+            raise LoginServiceUnavailable(f"Stellantis login service unavailable ({self._login_connection_failures} connection failures in a row)")
+
 class StellantisOauth(StellantisBase):
+    @log_call
+    async def check_login_service(self) -> None:
+        """Raise unless the login service answers without a 5xx or 429; sends no token."""
+        self.start_session()
+        try:
+            async with self._session.request("GET", self.replace_placeholders(OAUTH_HEALTH_URL), timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                status = resp.status
+                self._login_connection_failures = 0
+        except (asyncio.TimeoutError, aiohttp.ClientError) as e:
+            await self.close_session()
+            raise CommunicationError(f"Stellantis login service unreachable: {e}") from e
+        if status >= 500 or status == 429:
+            await self.close_session()
+            raise LoginServiceUnavailable(f"Stellantis login service unavailable (HTTP {status})")
+
     def get_oauth_url(self):
         return self.apply_query_params(OAUTH_AUTHORIZE_URL, OAUTH_AUTHORIZE_QUERY_PARAMS)
 
@@ -420,11 +493,30 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
         self._mqtt_lock = asyncio.Lock()
         # Refresh token rejected with invalid_grant; queued callers fail fast.
         self._oauth_rejected_refresh_token = None
+        self._login_failed_recoveries = 0
 
         self._oauth_token_scheduled = None
         self._mqtt_token_scheduled = None
         self._mqtt_token_retry = 0
         self._oauth_token_retry = 0
+
+    @property
+    def _login_outage(self) -> LoginServiceUnavailable | None:
+        """Why the login service is considered down; None while it is up."""
+        return self._hass.data.get(DATA_LOGIN_OUTAGES, {}).get(self._entry.entry_id)
+
+    def _login_is_down(self, err: LoginServiceUnavailable) -> None:
+        if self._login_outage is None:
+            _LOGGER.warning("%s: token requests are paused until it is back", err)
+        self._hass.data.setdefault(DATA_LOGIN_OUTAGES, {})[self._entry.entry_id] = err
+        self._schedule_login_health_check()
+
+    def _login_is_back(self) -> None:
+        if self._login_outage is None:
+            return
+        del self._hass.data[DATA_LOGIN_OUTAGES][self._entry.entry_id]
+        self._login_failed_recoveries = 0
+        _LOGGER.info("Stellantis login service is available again")
 
     def async_get_coordinator_by_action_id(self, action_id):
         for vin in self._coordinator_dict:
@@ -518,14 +610,22 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
         # let it reach the server again in case the rejection was transient.
         self._oauth_rejected_refresh_token = None
         try:
-            if self._oauth_token_scheduled is not None:
-                self.reset_scheduled_oauth_token()
-                await self.refresh_oauth_token_request()
-            elif get_datetime() > get_next_run():
-                await self.refresh_oauth_token_request()
+            refresh = self._oauth_token_scheduled is not None
+            self.reset_scheduled_oauth_token()
+            login_checked = self._login_outage is not None
+            if login_checked:
+                await self.check_login_service()
+                refresh = self.get_config("oauth")["access_token"] == self._oauth_unauthorized_token
+            if refresh or get_datetime() > get_next_run():
+                await self.refresh_oauth_token_request(login_checked=login_checked)
+            else:
+                self._login_is_back()
             self._oauth_token_retry = 0
             next_run = get_next_run()
         except CommunicationError as err:
+            if self._login_outage is not None:
+                self._schedule_login_health_check()
+                return
             self._oauth_token_retry += 1
             idx = min(self._oauth_token_retry - 1, len(OAUTH_TOKEN_RETRY_BACKOFF) - 1)
             delay = OAUTH_TOKEN_RETRY_BACKOFF[idx]
@@ -556,6 +656,14 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
             # @rate_limit(6, 1800) on _refresh_oauth_token_request.
             _LOGGER.exception("Unexpected error during the OAuth token refresh, retrying in 5 minutes")
             next_run = get_datetime() + timedelta(minutes=5)
+        self._schedule_oauth_token_refresh(next_run)
+
+    def _schedule_login_health_check(self) -> None:
+        delay = min(LOGIN_HEALTH_CHECK_INTERVAL * 2 ** self._login_failed_recoveries, LOGIN_HEALTH_CHECK_MAX_INTERVAL)
+        self._schedule_oauth_token_refresh(get_datetime() + timedelta(seconds=delay))
+
+    def _schedule_oauth_token_refresh(self, next_run: datetime) -> None:
+        self.reset_scheduled_oauth_token()
         if self._shutting_down:
             # Unloaded while the refresh was in flight: don't re-arm the timer.
             return
@@ -564,8 +672,11 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
         self._oauth_token_scheduled = async_track_point_in_time(self._hass, next_job, next_run)
 
     @log_call
-    async def refresh_oauth_token_request(self, stale_access_token: str | None = None) -> None:
-        """Refresh the OAuth tokens unless stale_access_token (default: the current one) was already replaced."""
+    async def refresh_oauth_token_request(self, stale_access_token: str | None = None, login_checked: bool = False) -> None:
+        """Refresh the OAuth tokens unless stale_access_token (default: the current one) was already replaced.
+
+        During an outage of the login service only a caller that just checked it gets through.
+        """
         stale_access_token = stale_access_token or (self.get_config("oauth") or {}).get("access_token")
         async with self._oauth_refresh_lock:
             oauth = self.get_config("oauth") or {}
@@ -574,13 +685,22 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
                 return
             if self._shutting_down:
                 raise CommunicationError("Integration is unloading")
+            if self._login_outage is not None and not login_checked:
+                raise LoginServiceUnavailable(str(self._login_outage))
             refresh_token = oauth.get("refresh_token")
             if refresh_token is not None and refresh_token == self._oauth_rejected_refresh_token:
                 raise ConfigEntryAuthFailed("Stellantis already rejected this refresh token (invalid_grant)")
             try:
                 await self._refresh_oauth_token_request()
+                self._login_is_back()
             except ConfigEntryAuthFailed:
+                self._login_is_back()
                 self._oauth_rejected_refresh_token = refresh_token
+                raise
+            except LoginServiceUnavailable as err:
+                if self._login_outage is not None:
+                    self._login_failed_recoveries += 1
+                self._login_is_down(err)
                 raise
 
     @rate_limit(6, 1800) # 6 per 30 min
@@ -601,6 +721,7 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
         # the line below instead of being registered by hand every rotation.
         self.save_config({"oauth": new_config})
         self.update_stored_config("oauth", new_config)
+        self._oauth_unproven_token = new_config["access_token"]
         if "id_token" in token_request:
             self.logger_filter.add_custom_value(token_request["id_token"])
         _log_http_exchange(url, headers, token_request)
