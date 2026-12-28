@@ -8,6 +8,7 @@ import pytest
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.stellantis_vehicles.client.psa.client import StellantisVehicles
 from custom_components.stellantis_vehicles.const import DOMAIN, INTEGRATION_VERSION
 
 from . import uconnect_fakes as uc
@@ -155,6 +156,21 @@ async def test_psa_reconfigure_stops_during_an_outage(hass, psa):
     result = await _configure(hass, result, {"oauth_manual_mode": False})
     assert result["type"] == "abort"
     assert "HTTP 503" in result["reason"]
+
+
+async def test_psa_reconfigure_keeps_remote_commands_during_an_outage(hass, psa):
+    entry = _psa_entry(hass)
+    hass.config_entries.async_update_entry(entry, data={**entry.data, "remote_commands": True})
+    entry.runtime_data = StellantisVehicles(hass)
+    entry.runtime_data.save_config(dict(entry.data))
+    entry.runtime_data.set_entry(entry)
+    psa.login = 503
+    result = await entry.start_reconfigure_flow(hass)
+    result = await _configure(hass, result, {"reconfigure": "remote_commands"})
+    assert result["type"] == "abort"
+    assert "signing in again will not help" in result["reason"]
+    assert entry.data["remote_commands"] is True
+    assert psa.token_requests == 0
 
 
 async def test_psa_sign_in_goes_on_after_one_closed_connection(hass, psa):

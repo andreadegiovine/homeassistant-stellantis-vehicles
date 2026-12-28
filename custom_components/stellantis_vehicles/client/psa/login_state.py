@@ -2,7 +2,6 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from ...exceptions import LoginServiceUnavailable
 from .const import OAUTH_TOKEN_RETRY_BACKOFF
 
 
@@ -11,7 +10,7 @@ class LoginState:
     """Lives in hass.data per entry, because every setup retry builds a new client."""
 
     # Why the login service is considered down; None while it is up.
-    outage: LoginServiceUnavailable | None = None
+    outage: str | None = None
     next_health_check: datetime | None = None
     # Token requests that failed although the health check had succeeded.
     failed_recoveries: int = 0

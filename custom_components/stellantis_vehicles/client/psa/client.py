@@ -219,6 +219,8 @@ class StellantisBase(BaseVehiclesClient):
         """Perform an HTTP request and return the decoded JSON response."""
         self.start_session()
         login_request = f"{OAUTH_PATH}/" in url
+        # The outage of the login service has its own warning.
+        connection_log_level = logging.DEBUG if login_request and self._login_state.outage is not None else logging.WARNING
         access_token = (headers or {}).get("Authorization", "").removeprefix("Bearer ")
         try:
             _timeout = aiohttp.ClientTimeout(total=timeout)
@@ -300,13 +302,13 @@ class StellantisBase(BaseVehiclesClient):
                 return result
         except asyncio.TimeoutError as e:
             await self.close_session()
-            _LOGGER.warning("Request to %s timed out: %s", url, e)
+            _LOGGER.log(connection_log_level, "Request to %s timed out: %s", url, e)
             # Connection error
             self._login_connection_failed(login_request)
             raise CommunicationError("Request timeout") from e
         except aiohttp.client_exceptions.ClientError as e:
             await self.close_session()
-            _LOGGER.warning("Request to %s failed: %s", url, e)
+            _LOGGER.log(connection_log_level, "Request to %s failed: %s", url, e)
             # Connection error
             self._login_connection_failed(login_request)
             raise CommunicationError(e) from e
@@ -480,7 +482,8 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
     def _login_is_down(self, err: LoginServiceUnavailable) -> None:
         if self._login_state.outage is None:
             _LOGGER.warning("%s: token requests are paused until it is back", err)
-        self._login_state.outage = err
+        # Not the exception itself: its traceback would keep this client in memory.
+        self._login_state.outage = str(err)
         self._schedule_login_health_check()
 
     def _login_is_back(self) -> None:
@@ -665,7 +668,7 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
             if self._shutting_down:
                 raise CommunicationError("Integration is unloading")
             if self._login_state.outage is not None and not login_checked:
-                raise LoginServiceUnavailable(str(self._login_state.outage))
+                raise LoginServiceUnavailable(self._login_state.outage)
             refresh_token = oauth.get("refresh_token")
             if refresh_token is not None and refresh_token == self._oauth_rejected_refresh_token:
                 raise ConfigEntryAuthFailed("Stellantis already rejected this refresh token (invalid_grant)")
@@ -676,10 +679,11 @@ class StellantisVehicles(StellantisOauth, VehiclesClient):
                 self._login_is_back()
                 self._oauth_rejected_refresh_token = refresh_token
                 raise
-            except LoginServiceUnavailable as err:
+            except CommunicationError as err:
                 if self._login_state.outage is not None:
                     self._login_state.failed_recoveries += 1
-                self._login_is_down(err)
+                if isinstance(err, LoginServiceUnavailable):
+                    self._login_is_down(err)
                 raise
 
     @rate_limit(6, 1800) # 6 per 30 min

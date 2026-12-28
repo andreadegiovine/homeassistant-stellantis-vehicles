@@ -383,6 +383,19 @@ async def test_a_healthy_endpoint_with_failing_token_requests_is_one_outage(hass
     assert [level for level, _ in _our_logs(caplog)] == ["WARNING", "INFO"]
 
 
+@pytest.mark.parametrize("failure", [TimeoutError(), aiohttp.ServerDisconnectedError()])
+async def test_token_requests_without_an_answer_continue_the_outage(hass, freezer, account, caplog, failure):
+    sv, server = account
+    await _go_down(sv, server)
+    server.login, server.health = failure, 200
+
+    for _ in range(60):
+        await _pass(hass, freezer, minutes=1)
+    # Same schedule as for a 5xx: after 5, 15 and 35 minutes.
+    assert server.token_requests == 4
+    assert [level for level, _ in _our_logs(caplog)] == ["WARNING"]
+
+
 async def test_another_vehicle_that_works_does_not_end_the_increasing_delay(hass, freezer, account):
     sv, server = account
     server.rejected_urls = {"https://api.example/other"}

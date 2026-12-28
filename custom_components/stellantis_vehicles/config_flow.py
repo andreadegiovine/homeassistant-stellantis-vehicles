@@ -200,6 +200,17 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
         return result
 
 
+    async def get_login_outage_message(self):
+        try:
+            await self.stellantis.check_login_service()
+        except LoginServiceUnavailable as e:
+            return self.get_error_message("login_unavailable", e)
+        except CommunicationError as e:
+            # One failed connection says little: let the next request decide.
+            _LOGGER.debug("Login service check failed: %s", e)
+        return None
+
+
     async def async_step_user(self, user_input=None):
         if user_input is None:
             return self.async_show_form(step_id="user", data_schema=MOBILE_APP_SCHEMA)
@@ -380,18 +391,14 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
         self.stellantis.set_mobile_app(self.data[FIELD_MOBILE_APP], self.data[FIELD_COUNTRY_CODE])
 
         try:
-            await self.stellantis.check_login_service()
-        except LoginServiceUnavailable as e:
-            message = self.get_error_message("login_unavailable", e)
+            message = await self.get_login_outage_message()
+        finally:
+            await self.stellantis.close_session()
+        if message:
             if self.source == SOURCE_RECONFIGURE:
                 return self.async_abort(reason=message)
             self.errors[FIELD_OAUTH_MANUAL_MODE] = message
             return await self.async_step_oauth_mode()
-        except CommunicationError as e:
-            # One failed connection says little: let the sign-in itself decide.
-            _LOGGER.debug("Login service check failed: %s", e)
-        finally:
-            await self.stellantis.close_session()
 
         if user_input[FIELD_OAUTH_MANUAL_MODE]:
             return await self.async_step_oauth_manual()
@@ -589,6 +596,9 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
         self.data = dict(self.stellantis._entry.data)
 
         if user_input[FIELD_RECONFIGURE] == FIELD_REMOTE_COMMANDS:
+            message = await self.get_login_outage_message()
+            if message:
+                return self.async_abort(reason=message)
             self.stellantis.disable_remote_commands()
             return await self.async_step_otp()
         elif user_input[FIELD_RECONFIGURE] == "oauth":

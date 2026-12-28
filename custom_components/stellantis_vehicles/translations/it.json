@@ -91,6 +91,7 @@
       }
     },
     "error": {
+      "login_unavailable": "Il servizio di accesso Stellantis non è disponibile, quindi accedere di nuovo non servirà. Riprova più tardi",
       "get_oauth_code": "Errore oauth code",
       "get_access_token": "Errore access token",
       "get_user_info": "Errore informazioni utente",
