@@ -166,6 +166,9 @@ class StellantisPreconditioningButton(StellantisBaseActionButton):
             return bool(super().available and client_rule)
         if self._coordinator.vehicle_type not in [VEHICLE_TYPE_ELECTRIC, VEHICLE_TYPE_HYBRID]:
             return False
+        # The battery limit applies to starting only.
+        if self._action == "deactivate":
+            return bool(super().available)
 
         min_charge = 20
         # Waiting the min value from https://github.com/andreadegiovine/homeassistant-stellantis-vehicles/issues/226

@@ -143,7 +143,7 @@ For some vehicles no updates are received a few minutes after the engine is turn
 As described in the Stellantis apps, the command is enabled when:
 1. The vehicle engine is off;
 2. The vehicle doors are locked;
-3. The battery level is at least ~~50% (20% for hybrids)~~ 20% or in charging ([#226](https://github.com/andreadegiovine/homeassistant-stellantis-vehicles/issues/226));
+3. For starting only, the battery level is at least ~~50% (20% for hybrids)~~ 20% or in charging ([#226](https://github.com/andreadegiovine/homeassistant-stellantis-vehicles/issues/226));
 
 ## Battery capacity / residual sensors
 Thanks to the community ([#272](https://github.com/andreadegiovine/homeassistant-stellantis-vehicles/issues/272)), it seems that for some vehicles **Stellantis provides incorrect values**. The **switch.battery_values_correction** entity (in your language) applies a correction if active.

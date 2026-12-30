@@ -3,11 +3,13 @@ from unittest.mock import AsyncMock, MagicMock
 from datetime import datetime
 
 from homeassistant.components.binary_sensor import BinarySensorEntityDescription
+from homeassistant.components.button import ButtonEntityDescription
 
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.stellantis_vehicles.const import DOMAIN
 from custom_components.stellantis_vehicles.base import StellantisBaseBinarySensor
+from custom_components.stellantis_vehicles.button import StellantisPreconditioningButton
 from custom_components.stellantis_vehicles.client.psa.coordinator import PsaVehicleCoordinator
 
 VEHICLE = {"vin": "VR3TESTVIN0000001", "type": "Electric"}
@@ -65,6 +67,20 @@ async def test_command_goes_through_the_client_and_blocks_the_next_one(hass):
     assert coordinator.pending_action
     await coordinator.update_command_history("action-1", "0")
     assert not coordinator.pending_action
+
+
+async def test_low_battery_blocks_only_the_start_of_preconditioning(hass):
+    coordinator, client = _make(hass, {"updatedAt": "2026-11-30T06:29:43Z"})
+    start, stop = (
+        StellantisPreconditioningButton(coordinator, ButtonEntityDescription(key=key, name=key), action)
+        for key, action in (("preconditioning_start", "activate"), ("preconditioning_stop", "deactivate"))
+    )
+    coordinator._sensors.update(battery="19", battery_charging="Disconnected")
+    assert (start.available, stop.available) == (False, True)
+    coordinator._sensors["battery"] = "20"
+    assert (start.available, stop.available) == (True, True)
+    client.commands_available = False
+    assert (start.available, stop.available) == (False, False)
 
 
 async def test_mqtt_preconditioning_uses_status_source_time(hass):
