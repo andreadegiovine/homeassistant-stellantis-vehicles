@@ -505,6 +505,8 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
             self.errors[FIELD_OAUTH_MANUAL_MODE] = message
             return await self.async_step_oauth_mode()
 
+        # A 401 during these requests rotates the OAuth tokens: save the current ones.
+        self.data.update({"oauth": self.stellantis.get_config("oauth")})
         self.data.update({"mqtt": {
             "access_token": otp_token_request["access_token"],
             "refresh_token": otp_token_request["refresh_token"],

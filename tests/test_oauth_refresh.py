@@ -3,6 +3,7 @@ import asyncio
 import json
 from datetime import timedelta
 
+import pytest
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -16,6 +17,7 @@ from custom_components.stellantis_vehicles.client.psa.const import (
     OAUTH_TOKEN_URL
 )
 from custom_components.stellantis_vehicles.client.psa.client import StellantisVehicles
+from custom_components.stellantis_vehicles.exceptions import CommunicationError
 
 
 def _make(hass, expires_in):
@@ -145,3 +147,24 @@ async def test_dead_refresh_token_is_sent_once_and_starts_one_reauth(hass):
     assert all(isinstance(r, ConfigEntryAuthFailed) for r in results[1:])
     flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
     assert [f["context"]["source"] for f in flows] == ["reauth"]
+
+
+async def test_401_from_the_token_endpoint_fails_without_another_refresh(hass):
+    # The refresh holds the lock: retrying it from its own 401 would wait forever.
+    sv, entry, server = _make(hass, dt_util.utcnow() + timedelta(hours=1))
+    del sv.make_http_request, sv.apply_query_params, sv.apply_dict_params
+    sv.set_mobile_app("MyPeugeot", "NL")
+    urls = []
+
+    class Session:
+        closed = False
+        def request(self, method, url, **kwargs):
+            urls.append(url)
+            return _Resp(401, {"error": "invalid_client", "error_description": "Client authentication failed"})
+        async def close(self):
+            pass
+
+    sv.start_session = lambda: setattr(sv, "_session", Session())
+    with pytest.raises(CommunicationError):
+        await asyncio.wait_for(sv.refresh_oauth_token_request(), 2)
+    assert len(urls) == 1
