@@ -9,11 +9,16 @@ MQTT_REFRESH_TOKEN_TTL = (60*24*3) # 3 days
 
 OTP_FILENAME = "{#customer_id#}_otp.pickle"
 
-OAUTH_BASE_URL = "{#oauth_url#}/am/oauth2"
+OAUTH_PATH = "/am/oauth2"
+
+OAUTH_BASE_URL = "{#oauth_url#}" + OAUTH_PATH
 
 OAUTH_AUTHORIZE_URL = OAUTH_BASE_URL + "/authorize"
 
 OAUTH_TOKEN_URL = OAUTH_BASE_URL + "/access_token"
+
+# Public OpenID configuration: tells whether the login service is up without a token.
+OAUTH_HEALTH_URL = OAUTH_BASE_URL + "/.well-known/openid-configuration"
 
 OAUTH_CODE_URL = "https://homeassistant-stellantis-vehicles-worker.onrender.com"
 
@@ -156,3 +161,15 @@ MQTT_TOKEN_RETRY_BACKOFF = (60, 120, 300, 600, 900)
 # Same schedule for the OAuth token refresh: retried on a capped backoff after a
 # transient failure instead of a flat 5-minute loop, and logged at WARNING.
 OAUTH_TOKEN_RETRY_BACKOFF = (60, 120, 300, 600, 900)
+
+# Seconds between two health checks while the login service is down.
+LOGIN_HEALTH_CHECK_INTERVAL = 300
+
+# Longest interval, when token requests keep failing although the health check succeeds.
+LOGIN_HEALTH_CHECK_MAX_INTERVAL = 1800
+
+# hass.data key of the login state by entry id.
+DATA_LOGIN_STATES = "stellantis_vehicles_login_states"
+
+# Timeouts or closed connections in a row before the login service counts as down.
+LOGIN_CONNECTION_FAILURES_LIMIT = 3

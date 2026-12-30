@@ -12,6 +12,7 @@
   - [OTP error - NOK:MAXNBTOOLS](#otp-error---nokmaxnbtools)
   - [OTP error - NOK:NOK_BLOCKED](#otp-error---noknok_blocked)
   - [Get oauth code error](#get-oauth-code-error)
+  - [Stellantis login service unavailable](#stellantis-login-service-unavailable)
   - [Command status 901 and 300 - Wakeup timeout](#command-status-901-and-300---wakeup-timeout)
 
 | Peugeot                               | Citroën                               | DS                          | Opel                            | Vauxhall                                |
@@ -169,6 +170,9 @@ It seems that this error is due to reaching the limit of wrong PIN used. Re-auth
 As described in the "OAuth2 Code > [Remote service](#remote-service)" section, this free service has usage limitations.  
 If you've hit these limits, please wait and try again.  
 If the problem persists or is unrelated to usage limits, please use "OAuth2 Code > [Manual](#manual)" mode.
+
+### Stellantis login service unavailable
+The Stellantis login server is down, so signing in again will not help. The integration stops requesting tokens, checks every 5 minutes whether the server is back (less often, up to every 30 minutes, when token requests still fail after a successful check) and then resumes by itself. The log shows one warning when this starts and, at info level, one message when it is over.
 
 ### Command status 901 and 300 - Wakeup timeout
 **901 (Wakeup Vehicle)** is the wakeup command being forwarded from the Stellantis backend to your vehicle, it doesn't say anything about the vehicle's state by itself. If it's followed by **300 (Timeout)** instead of **0 (Complete)**, the vehicle didn't respond, which means it's in a deep sleep.

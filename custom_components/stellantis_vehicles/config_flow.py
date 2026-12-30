@@ -13,6 +13,7 @@ from homeassistant.const import (
 )
 
 from .utils import extract_oauth_code, get_datetime, log_call
+from .exceptions import CommunicationError, LoginServiceUnavailable
 from .client.psa.client import StellantisOauth
 from .client.leapmotor.client import LeapmotorVehicles
 from .client.leapmotor.api import LeapmotorAuthError, LeapmotorCertificateError
@@ -58,6 +59,7 @@ from .client.leapmotor.const import (
 )
 
 from .client.psa.const import (
+    DATA_LOGIN_STATES,
     MOBILE_APPS,
     MQTT_REFRESH_TOKEN_TTL,
     OAUTH_CODE_URL
@@ -197,6 +199,27 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
         if message:
             result = result + ": " + str(message)
         return result
+
+
+    def get_known_outage_message(self):
+        login_state = self.hass.data.get(DATA_LOGIN_STATES, {}).get(self.context.get("entry_id"))
+        if login_state and login_state.is_down:
+            return self.get_error_message("login_unavailable", login_state.outage)
+        return None
+
+
+    async def get_login_outage_message(self, check):
+        try:
+            await check()
+        except LoginServiceUnavailable as e:
+            return self.get_error_message("login_unavailable", e)
+        except CommunicationError as e:
+            message = self.get_known_outage_message()
+            if message:
+                return message
+            # One failed connection says little: let the next request decide.
+            _LOGGER.debug("Login service check failed: %s", e)
+        return None
 
 
     async def async_step_user(self, user_input=None):
@@ -377,6 +400,16 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
         await self.init_translations()
         self.stellantis = StellantisOauth(self.hass)
         self.stellantis.set_mobile_app(self.data[FIELD_MOBILE_APP], self.data[FIELD_COUNTRY_CODE])
+
+        try:
+            message = await self.get_login_outage_message(self.stellantis.check_login_service)
+        finally:
+            await self.stellantis.close_session()
+        if message:
+            if self.source == SOURCE_RECONFIGURE:
+                return self.async_abort(reason=message)
+            self.errors[FIELD_OAUTH_MANUAL_MODE] = message
+            return await self.async_step_oauth_mode()
 
         if user_input[FIELD_OAUTH_MANUAL_MODE]:
             return await self.async_step_oauth_manual()
@@ -570,10 +603,15 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
         if self.stellantis is None:
             # Setup failed and is being retried (e.g. a Stellantis backend
             # outage), so there is nothing to reconfigure yet.
-            return self.async_abort(reason=self.get_error_message("not_loaded"))
+            return self.async_abort(reason=self.get_known_outage_message() or self.get_error_message("not_loaded"))
         self.data = dict(self.stellantis._entry.data)
 
         if user_input[FIELD_RECONFIGURE] == FIELD_REMOTE_COMMANDS:
+            message = await self.get_login_outage_message(self.stellantis.resume_token_requests)
+            if message:
+                return self.async_abort(reason=message)
+            # The check may have refreshed the tokens.
+            self.data = dict(self.stellantis._entry.data)
             self.stellantis.disable_remote_commands()
             return await self.async_step_otp()
         elif user_input[FIELD_RECONFIGURE] == "oauth":

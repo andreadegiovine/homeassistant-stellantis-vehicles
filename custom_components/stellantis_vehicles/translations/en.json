@@ -91,6 +91,7 @@
       }
     },
     "error": {
+      "login_unavailable": "The Stellantis login service is down, so signing in again will not help. Try again later",
       "get_oauth_code": "Get oauth code error",
       "get_access_token": "Get access token error",
       "get_user_info": "Get user info error",
