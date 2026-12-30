@@ -58,6 +58,30 @@ async def test_mqtt_lock_change_overlays_rest_data(hass):
     assert coordinator.diagnostics()["mqtt_state"]["event_counter"] == 2
 
 
+async def test_mqtt_preconditioning_stop_beats_rest_of_the_same_second(hass):
+    started, stopped, later = "2026-11-30T06:23:47Z", "2026-11-30T06:25:14Z", "2026-11-30T06:27:00Z"
+
+    def rest(status, created_at, updated_at):
+        return {"updatedAt": updated_at, "preconditioning": {"airConditioning": {"status": status, "createdAt": created_at}}}
+
+    coordinator, client = _make(hass, rest("Enabled", started, started))
+    coordinator.data = await coordinator._async_update_data()
+
+    async def poll(status, created_at, updated_at):
+        client.get_vehicle_status.return_value = rest(status, created_at, updated_at)
+        coordinator.data = await coordinator._async_update_data()
+        return coordinator.data["preconditioning"]["airConditioning"]["status"]
+
+    coordinator.apply_mqtt_event({"timestamp": started, "event_counter": 1, "preconditioning": {"status_code": 1}})
+    coordinator.apply_mqtt_event({"timestamp": stopped, "event_counter": 2, "preconditioning": {"status_code": 0}})
+    assert coordinator.data["preconditioning"]["airConditioning"]["status"] == "Disabled"
+    # The server can go back to the old status, stamped with the stop's own second, when the rest of the report is newer.
+    assert await poll("Disabled", stopped, "2026-11-30T06:25:20Z") == "Disabled"
+    assert await poll("Enabled", stopped, "2026-11-30T06:25:47Z") == "Disabled"
+    # A start the server reports later still counts.
+    assert await poll("Enabled", later, later) == "Enabled"
+
+
 async def test_command_goes_through_the_client_and_blocks_the_next_one(hass):
     coordinator, client = _make(hass, {"updatedAt": "2026-11-14T10:00:00Z"})
     await coordinator.send_doors_command("Lock", "lock")
