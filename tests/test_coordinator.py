@@ -6,6 +6,7 @@ from homeassistant.components.binary_sensor import BinarySensorEntityDescription
 
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.stellantis_vehicles.binary_sensor import StellantisPreconditioningBinarySensor
 from custom_components.stellantis_vehicles.const import DOMAIN
 from custom_components.stellantis_vehicles.base import StellantisBaseBinarySensor
 from custom_components.stellantis_vehicles.client.psa.coordinator import PsaVehicleCoordinator
@@ -140,3 +141,41 @@ async def test_mqtt_preconditioning_uses_status_source_time(hass):
     apply(off_time, 7, 0)
     assert entity.is_on is False
     assert datetime.fromisoformat(entity.extra_state_attributes[label]) == datetime.fromisoformat(off_time)
+
+
+async def test_preconditioning_programs_are_an_attribute(hass):
+    created = "2026-11-30T06:29:43Z"
+    status = {"updatedAt": created, "preconditioning": {"airConditioning": {"status": "Disabled", "createdAt": created, "programs": [
+        {"enabled": False, "slot": 2, "recurrence": "Daily", "start": "PT17H", "occurence": {"day": ["Sat", "Sun"]}},
+        {"enabled": True, "slot": 1, "recurrence": "Daily", "start": "PT6H45M", "occurence": {"day": ["Mon", "Tue"]}},
+        # Slots that were never set
+        {"enabled": False, "slot": 3, "recurrence": "None", "start": "PT34H7M", "occurence": None},
+        {"enabled": False, "slot": 4, "recurrence": "None", "start": "PT34H7M", "occurence": {"day": []}},
+    ]}}}
+    coordinator, _ = _make(hass, status)
+    coordinator.data = await coordinator._async_update_data()
+    entity = StellantisPreconditioningBinarySensor(
+        coordinator,
+        BinarySensorEntityDescription(key="preconditioning", translation_key="preconditioning"),
+        ["preconditioning", "airConditioning", "status"],
+        ["preconditioning", "airConditioning", "createdAt"],
+        "Enabled",
+    )
+    programs = [
+        {"slot": 1, "enabled": True, "time": "06:45", "days": ["mon", "tue"]},
+        {"slot": 2, "enabled": False, "time": "17:00", "days": ["sat", "sun"]},
+    ]
+    assert entity.is_on is False
+    assert entity.extra_state_attributes["programs"] == programs
+
+    # A status without the section keeps the last known programs.
+    coordinator.data = {"updatedAt": created}
+    entity.coordinator_update()
+    assert entity.extra_state_attributes["programs"] == programs
+
+    # Programs switched while the state stays the same are picked up.
+    status["preconditioning"]["airConditioning"]["programs"] = [
+        {"enabled": True, "slot": 2, "recurrence": "Daily", "start": "PT17H", "occurrence": {"day": ["Sat"]}}]
+    coordinator.data = status
+    entity.coordinator_update()
+    assert entity.extra_state_attributes["programs"] == [{"slot": 2, "enabled": True, "time": "17:00", "days": ["sat"]}]

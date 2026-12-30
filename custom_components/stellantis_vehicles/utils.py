@@ -72,6 +72,26 @@ def time_from_string(string):
         _LOGGER.warning("Could not parse time '%s': %s", string, e)
         return None
 
+def parse_preconditioning_programs(programs:list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """ Preconditioning programs as slot, enabled, time (HH:MM) and days (mon..sun); slots never set are left out. """
+    parsed = []
+    for program in programs:
+        program = program or {}
+        # PSA spells the field "occurence", the SSDP cloud "occurrence".
+        days = (program.get("occurence") or program.get("occurrence") or {}).get("day")
+        if not days or not program.get("start") or program.get("slot") is None:
+            continue
+        time = time_from_pt_string(program["start"])
+        if time is None:
+            continue
+        parsed.append({
+            "slot": program["slot"],
+            "enabled": bool(program.get("enabled")),
+            "time": time.strftime("%H:%M"),
+            "days": [day.lower() for day in days]
+        })
+    return sorted(parsed, key=lambda program: program["slot"])
+
 def date_from_pt_string(pt_string, start_date=None):
     if not start_date:
         start_date = get_datetime()

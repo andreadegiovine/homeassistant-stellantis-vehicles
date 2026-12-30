@@ -10,6 +10,8 @@ from .const import (
     BINARY_SENSORS_DEFAULT
 )
 
+from .utils import parse_preconditioning_programs
+
 _LOGGER = logging.getLogger(__name__)
 
 # Read-only platform, all state is provided by the coordinator.
@@ -37,7 +39,8 @@ async def async_setup_entry(hass:HomeAssistant, entry, async_add_entities) -> No
                         device_class = default_value.get("device_class", None),
                         entity_category = default_value.get("entity_category", None)
                     )
-                    entities.extend([StellantisBaseBinarySensor(coordinator, description, default_value.get("value_map"), default_value.get("updated_at_map"), default_value.get("on_value", None))])
+                    sensor_class = StellantisPreconditioningBinarySensor if key == "preconditioning" else StellantisBaseBinarySensor
+                    entities.extend([sensor_class(coordinator, description, default_value.get("value_map"), default_value.get("updated_at_map"), default_value.get("on_value", None))])
 
         if stellantis.remote_commands:
             description = BinarySensorEntityDescription(
@@ -60,6 +63,16 @@ async def async_setup_entry(hass:HomeAssistant, entry, async_add_entities) -> No
             entities.extend([StellantisCommandPendingBinarySensor(coordinator, description)])
 
     async_add_entities([entity for entity in entities if entity._coordinator.supports("binary_sensor", entity._key)])
+
+
+class StellantisPreconditioningBinarySensor(StellantisBaseBinarySensor):
+    def coordinator_update(self) -> None:
+        """ Coordinator update, with the vehicle's own programs as an attribute. """
+        super().coordinator_update()
+        programs = self.get_value_from_map(["preconditioning", "airConditioning", "programs"])
+        # A status without the section keeps the last known ones.
+        if programs is not None:
+            self._attr_extra_state_attributes["programs"] = parse_preconditioning_programs(programs)
 
 
 class StellantisRemoteCommandsBinarySensor(StellantisBaseEntity, BinarySensorEntity):
