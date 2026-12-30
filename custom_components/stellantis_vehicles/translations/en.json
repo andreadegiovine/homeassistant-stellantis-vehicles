@@ -365,7 +365,12 @@
         "name": "Engine"
       },
       "preconditioning": {
-        "name": "Preconditioning"
+        "name": "Preconditioning",
+        "state_attributes": {
+          "programs": {
+            "name": "Programs"
+          }
+        }
       },
       "alarm": {
         "name": "Alarm"
