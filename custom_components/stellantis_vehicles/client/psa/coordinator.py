@@ -200,7 +200,7 @@ class PsaVehicleCoordinator(StellantisVehicleCoordinator):
 
         Entities keep reading ``coordinator.data`` via their value_map, so the
         event is translated into the REST vocabulary. Each group is only
-        overwritten if it last changed via MQTT after that section's REST
+        overwritten if it last changed via MQTT at or after that section's REST
         timestamp, so a later REST poll wins again. Fields without a
         confirmed mapping are left to REST.
         """
@@ -252,12 +252,15 @@ class PsaVehicleCoordinator(StellantisVehicleCoordinator):
                     air_conditioning["_mqtt_status_updated_at"] = self._mqtt_changed_at["preconditioning"].isoformat()
 
     def _mqtt_is_newer(self, group:str, rest_timestamp:Any) -> bool:
-        """ Whether the group's last MQTT change is newer than the REST timestamp (a missing one counts as older). """
+        """ Whether the group's last MQTT change is as new as the REST timestamp or newer (a missing one counts as older).
+
+        The vehicle wins a tie: the server can stamp an outdated status with the second of the vehicle's own last change.
+        """
         changed_at = self._mqtt_changed_at.get(group)
         if changed_at is None:
             return False
         rest_dt = parse_timestamp(rest_timestamp)
-        return rest_dt is None or changed_at > rest_dt
+        return rest_dt is None or changed_at >= rest_dt
 
     @rate_limit(6, 1200) # 6 per 20 min
     async def send_wakeup_command(self, button_name):
