@@ -22,7 +22,8 @@
         "data": {
           "email": "Email",
           "password": "Mot de passe",
-          "oauth_code_url": "URL de votre service hébergé"
+          "oauth_code_url": "URL de votre service hébergé",
+          "auto_login": "Mémoriser les identifiants pour se reconnecter automatiquement à l'expiration de la session"
         }
       },
       "oauth_manual": {
