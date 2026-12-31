@@ -22,7 +22,8 @@
         "data": {
           "email": "Correo electrónico",
           "password": "Contraseña",
-          "oauth_code_url": "URL del servicio de inicio de sesión"
+          "oauth_code_url": "URL del servicio de inicio de sesión",
+          "oauth_manual_mode": "Usar el método manual"
         }
       },
       "oauth_manual": {
@@ -61,6 +62,7 @@
     },
     "error": {
       "get_oauth_code": "Error al obtener el código oauth",
+      "missing_credentials": "Introduce tu correo electrónico y contraseña, o marca el método manual",
       "get_access_token": "Error al obtener el token de acceso",
       "get_user_info": "Error al obtener la información del usuario",
       "missing_user_info": "Falta la información del usuario",

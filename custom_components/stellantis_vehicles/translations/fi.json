@@ -22,7 +22,8 @@
         "data": {
           "email": "Sähköpostiosoite",
           "password": "Salasana",
-          "oauth_code_url": "Kirjautumispalvelun URL"
+          "oauth_code_url": "Kirjautumispalvelun URL",
+          "oauth_manual_mode": "Käytä manuaalista menetelmää"
         }
       },
       "oauth_manual": {
@@ -61,6 +62,7 @@
     },
     "error": {
       "get_oauth_code": "OAuth-koodin haku epäonnistui",
+      "missing_credentials": "Anna sähköpostiosoite ja salasana tai valitse manuaalinen menetelmä",
       "get_access_token": "Tunnuksen haku epäonnistui",
       "get_user_info": "Käyttäjätietojen haku epäonnistui",
       "missing_user_info": "Käyttäjätiedot puuttuvat",

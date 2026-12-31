@@ -21,7 +21,8 @@
         "description": "Dieser [Remote-Dienst]({oauth_remote_link}) wird verwendet, um die Browser-Anmeldung auf der offiziellen Website zu simulieren",
         "data": {
           "email": "E-Mail",
-          "password": "Passwort"
+          "password": "Passwort",
+          "oauth_manual_mode": "Die manuelle Methode verwenden"
         }
       },
       "oauth_manual": {
@@ -60,6 +61,7 @@
     },
     "error": {
       "get_oauth_code": "Fehler beim Abrufen des OAuth-Codes",
+      "missing_credentials": "Gib deine E-Mail und dein Passwort ein oder wähle die manuelle Methode",
       "get_access_token": "Fehler beim Abrufen des Zugriffstokens",
       "get_user_info": "Fehler beim Abrufen der Benutzerinformationen",
       "missing_user_info": "Fehler: Fehlende Benutzerinformationen",

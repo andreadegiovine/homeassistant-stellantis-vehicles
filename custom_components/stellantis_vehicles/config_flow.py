@@ -96,9 +96,10 @@ OAUTH_MANUAL_SCHEMA = vol.Schema({
 
 def OAUTH_REMOTE_SCHEMA(default_oauth_code_url=None):
     return vol.Schema({
-        vol.Required(CONF_EMAIL): str,
-        vol.Required(CONF_PASSWORD): str,
-        vol.Optional(FIELD_OAUTH_CODE_URL, default=default_oauth_code_url or OAUTH_CODE_URL): str
+        vol.Optional(CONF_EMAIL): str,
+        vol.Optional(CONF_PASSWORD): str,
+        vol.Optional(FIELD_OAUTH_CODE_URL, default=default_oauth_code_url or OAUTH_CODE_URL): str,
+        vol.Optional(FIELD_OAUTH_MANUAL_MODE, default=False): bool
     })
 
 def OTP_CONFIGURE_SCHEMA(default_remote_commands=False):
@@ -386,10 +387,19 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def async_step_oauth_remote(self, user_input=None):
         if user_input is None:
-            return self.async_show_form(step_id="oauth_remote", data_schema=OAUTH_REMOTE_SCHEMA(self.data.get(FIELD_OAUTH_CODE_URL)), description_placeholders=TRANSLATION_PLACEHOLDERS)
+            return self._show_oauth_remote_form()
 
+        if user_input.get(FIELD_OAUTH_MANUAL_MODE):
+            return await self.async_step_oauth_manual()
+
+        if not user_input.get(CONF_EMAIL) or not user_input.get(CONF_PASSWORD):
+            return self._show_oauth_remote_form({"base": "missing_credentials"})
+
+        code_url = user_input.get(FIELD_OAUTH_CODE_URL, OAUTH_CODE_URL)
         try:
-            code_request = await self.stellantis.get_oauth_code(user_input[CONF_EMAIL], user_input[CONF_PASSWORD], user_input.get(FIELD_OAUTH_CODE_URL, OAUTH_CODE_URL))
+            code_request = await self.stellantis.get_oauth_code(user_input[CONF_EMAIL], user_input[CONF_PASSWORD], code_url)
+            if "code" not in code_request:
+                raise ValueError("the login service returned no OAuth code")
         except Exception as e:
             message = self.get_error_message("get_oauth_code", e)
             if self.source == SOURCE_RECONFIGURE:
@@ -398,9 +408,13 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
             await self.stellantis.hass_notify("get_oauth_code")
             return await self.async_step_oauth_mode()
 
-        self.data.update({FIELD_OAUTH_CODE_URL: user_input.get(FIELD_OAUTH_CODE_URL, OAUTH_CODE_URL)})
+        self.data.update({FIELD_OAUTH_CODE_URL: code_url})
         self.stellantis.save_config({"oauth_code": code_request["code"]})
         return await self.async_step_get_access_token()
+
+
+    def _show_oauth_remote_form(self, errors=None):
+        return self.async_show_form(step_id="oauth_remote", data_schema=OAUTH_REMOTE_SCHEMA(self.data.get(FIELD_OAUTH_CODE_URL)), description_placeholders=TRANSLATION_PLACEHOLDERS, errors=errors)
 
 
     async def async_step_oauth_manual(self, user_input=None):
