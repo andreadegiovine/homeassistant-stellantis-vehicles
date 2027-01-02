@@ -46,6 +46,7 @@
       "options": {
         "data": {
           "notifications": "Enable persistent notifications",
+          "vehicle_pictures": "Download and show vehicle pictures",
           "anonymize_logs": "Anonymize personal data on logs",
           "mqtt_live_updates": "Update vehicle status live via MQTT"
         }

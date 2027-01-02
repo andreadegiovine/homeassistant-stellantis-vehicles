@@ -46,6 +46,7 @@
       "options": {
         "data": {
           "notifications": "Käytä pysyviä ilmoituksia",
+          "vehicle_pictures": "Lataa ja näytä ajoneuvojen kuvat",
           "anonymize_logs": "Anonymisoi henkilökohtainen data lokitiedostoissa",
           "mqtt_live_updates": "Päivitä ajoneuvon tila reaaliajassa MQTT:n kautta"
         }

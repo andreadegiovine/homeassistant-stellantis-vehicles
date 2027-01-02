@@ -32,6 +32,7 @@ from .const import (
     FIELD_PIN_CODE,
     FIELD_NOTIFICATIONS,
     FIELD_ANONYMIZE_LOGS,
+    FIELD_VEHICLE_PICTURES,
     FIELD_MQTT_LIVE_UPDATES,
     FIELD_RECONFIGURE,
     FIELD_CLIENT,
@@ -157,6 +158,8 @@ def OPTIONS_SCHEMA(reconfig=None):
         vol.Required(FIELD_NOTIFICATIONS, default=defaults[FIELD_NOTIFICATIONS]): bool,
         vol.Required(FIELD_ANONYMIZE_LOGS, default=defaults[FIELD_ANONYMIZE_LOGS]): bool
     }
+    if defaults.get(FIELD_CLIENT) != CLIENT_SSDP:
+        schema[vol.Required(FIELD_VEHICLE_PICTURES, default=defaults.get(FIELD_VEHICLE_PICTURES, True))] = bool
     # MQTT events only arrive with remote commands; entries without the key
     # have them enabled (see StellantisVehicles.remote_commands). Leapmotor
     # has no live channel at all.
@@ -607,7 +610,7 @@ class StellantisVehiclesConfigFlow(ConfigFlow, domain=DOMAIN):
             self.data.update({"customer_id": entry_data["customer_id"]})
         # Reauth also passes through the options form, which would otherwise
         # show (and on submit save) the defaults instead of the current choices.
-        for key in (FIELD_NOTIFICATIONS, FIELD_ANONYMIZE_LOGS, FIELD_MQTT_LIVE_UPDATES):
+        for key in (FIELD_NOTIFICATIONS, FIELD_ANONYMIZE_LOGS, FIELD_VEHICLE_PICTURES, FIELD_MQTT_LIVE_UPDATES):
             if key in entry_data:
                 self.data[key] = entry_data[key]
         return await self.async_step_reauth_confirm()

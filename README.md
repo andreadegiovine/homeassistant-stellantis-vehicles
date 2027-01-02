@@ -35,6 +35,17 @@
 
 </details>
 
+### Vehicle pictures
+
+For PSA, Leapmotor and Uconnect accounts, **Download and show vehicle pictures** is enabled by default.
+Turn it off during setup or when reconfiguring the account (for PSA, select **Global preferences**).
+This skips picture downloads and removes the picture from the vehicle tracker and card.
+
+Home Assistant [serves files in `www` without authentication](https://www.home-assistant.io/integrations/http/#hosting-files).
+Existing pictures stay on disk. To stop serving them, move the relevant PNG files from
+`www/stellantis_vehicles/<customer_id>/` outside `www` after disabling the option.
+The filenames contain the vehicle identification numbers.
+
 ## Screenshot
 ### Entities
 ![Controls](./images/controls.png)

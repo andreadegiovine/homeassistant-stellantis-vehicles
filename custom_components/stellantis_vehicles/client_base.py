@@ -25,6 +25,7 @@ from .const import (
     DOMAIN,
     FIELD_REMOTE_COMMANDS,
     FIELD_NOTIFICATIONS,
+    FIELD_VEHICLE_PICTURES,
     ABRP_URL,
     ABRP_API_KEY,
     TRANSLATION_PLACEHOLDERS
@@ -165,6 +166,10 @@ class BaseVehiclesClient:
         that is not served at a plain URL; it is only called if no picture is
         saved yet.
         """
+        # Opting out also hides cached pictures and skips the remote URL fallback.
+        if self.get_config(FIELD_VEHICLE_PICTURES) is False:
+            return None
+
         public_path = self._hass.config.path("www")
         customer_id = self.get_config("customer_id")
         if not os.path.isdir(public_path):

@@ -84,6 +84,7 @@ async def test_psa_flow_creates_an_entry_without_a_client_key(hass):
     data = result["data"]
     # PSA entries keep their layout: no client key, PSA is the default.
     assert "client" not in data
+    assert data["vehicle_pictures"] is True
     assert (data["mobile_app"], data["country_code"], data["remote_commands"]) == ("MyPeugeot", "IT", False)
     assert data["oauth"]["access_token"] == "at" and data["customer_id"].startswith("MN-")
 
@@ -97,6 +98,24 @@ async def test_psa_reauth_asks_for_a_new_login(hass):
     assert result["step_id"] == "reauth_confirm"
     result = await _configure(hass, result, {})
     assert result["step_id"] == "oauth_mode"
+
+
+async def test_psa_reauth_keeps_vehicle_pictures_disabled(hass):
+    entry = MockConfigEntry(domain=DOMAIN, version=INTEGRATION_VERSION, unique_id="AP-1_MyPeugeot_IT", data={
+        "mobile_app": "MyPeugeot", "country_code": "IT", "customer_id": "AP-1",
+        "remote_commands": False, "vehicle_pictures": False})
+    entry.add_to_hass(hass)
+    with patch(f"{PSA_OAUTH}.get_oauth_code", AsyncMock(return_value={"code": "abc"})), \
+         patch(f"{PSA_OAUTH}.get_access_token", AsyncMock(return_value={"access_token": "at", "refresh_token": "rt", "expires_in": 3600})):
+        result = await entry.start_reauth_flow(hass)
+        result = await _configure(hass, result, {})
+        result = await _configure(hass, result, {"oauth_manual_mode": False})
+        result = await _configure(hass, result, {"email": "user@example.com", "password": "secret"})
+        result = await _configure(hass, result, {"remote_commands": False})
+        assert result["step_id"] == "options"
+        result = await _configure(hass, result, OPTIONS)
+    assert (result["type"], result["reason"]) == ("abort", "reauth_successful")
+    assert entry.data["vehicle_pictures"] is False
 
 
 async def test_psa_reconfigure_offers_its_menu(hass):
@@ -221,6 +240,7 @@ async def test_ssdp_flow_sets_up_remote_commands_with_the_sms(hass, ssdp):
     result = await _configure(hass, result, {"sms_code": sd.SMS_CODE})
     assert result["step_id"] == "options"
     assert "mqtt_live_updates" not in [str(key) for key in result["data_schema"].schema]
+    assert "vehicle_pictures" not in result["data_schema"].schema
     result = await _configure(hass, result, OPTIONS)
     assert result["type"] == "create_entry"
     data = result["data"]

@@ -45,6 +45,7 @@
       },
       "options": {
         "data": {
+          "vehicle_pictures": "Pobieraj i wyświetlaj zdjęcia pojazdów",
           "anonymize_logs": "Anonimizuj dane osobowe w logach",
           "notifications": "Włącz trwałe powiadomienia"
         }

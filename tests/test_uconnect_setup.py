@@ -157,6 +157,20 @@ async def test_refused_password_starts_a_reauthentication(hass, cloud):
     assert any(flow["context"]["source"] == "reauth" for flow in hass.config_entries.flow.async_progress())
 
 
+async def test_disabled_pictures_ignore_existing_cache(hass, cloud, tmp_path):
+    hass.config.config_dir = str(tmp_path)
+    cloud.vehicles[VIN_EV].image_url = "https://example.com/500e.png"
+    entry = _entry(hass)
+    picture = tmp_path / "www" / DOMAIN / entry.data["customer_id"] / f"{VIN_EV}.png"
+    picture.parent.mkdir(parents=True)
+    picture.write_bytes(b"existing picture")
+    hass.config_entries.async_update_entry(entry, data={**entry.data, "vehicle_pictures": False})
+    await _setup(hass, entry)
+
+    assert "entity_picture" not in _state(hass, "device_tracker", VIN_EV, "vehicle").attributes
+    assert picture.read_bytes() == b"existing picture"
+
+
 async def test_vehicle_picture_and_secrets(hass, cloud):
     cloud.vehicles[VIN_EV].image_url = "https://example.com/500e.png"
     entry = _entry(hass)

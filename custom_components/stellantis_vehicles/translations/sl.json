@@ -46,6 +46,7 @@
       "options": {
         "data": {
           "notifications": "Omogoči trajna obvestila",
+          "vehicle_pictures": "Prenesi in prikaži slike vozil",
           "anonymize_logs": "Anonimiziraj osebne podatke v dnevnikih",
           "mqtt_live_updates": "Posodabljaj stanje vozila v živo prek MQTT"
         }
